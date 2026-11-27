@@ -1,0 +1,331 @@
+package com.argutus.crown.command;
+
+import com.argutus.crown.CrownManager;
+import com.argutus.crown.gui.CrownHub;
+import com.argutus.crown.hook.FactionsHook;
+import com.argutus.crown.logic.ExhaustionMath;
+import com.argutus.crown.logic.MissionTrees;
+import com.argutus.crown.model.ClaimRec;
+import com.argutus.crown.model.OccupationRec;
+import com.argutus.crown.model.SubjectRec;
+import org.bukkit.command.Command;
+import org.bukkit.command.CommandExecutor;
+import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import org.bukkit.entity.Player;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/**
+ * /crown text command — INTERFACE LAW: full parity with the CrownHub
+ * GUI. Every action the GUI offers exists here with the same effect;
+ * readouts mirror the panels. Admin subcommands (argutuscrown.admin /
+ * console) cover status, the daily cycle, subject/claim surgery and
+ * legitimacy LEDGER events (the only admin path — it appends to the
+ * ledger like any other event; there is no score setter, by design).
+ */
+public final class CrownCommand implements CommandExecutor, TabCompleter {
+
+    private final CrownHub hub;
+    private final CrownManager manager;
+
+    public CrownCommand(CrownHub hub, CrownManager manager) {
+        this.hub = hub;
+        this.manager = manager;
+    }
+
+    private FactionsHook.FactionInfo factionOf(Player p) {
+        return manager.factions().available() ? manager.factions().factionOf(p.getUniqueId()) : null;
+    }
+
+    private FactionsHook.FactionInfo resolveFaction(String nameOrUuid) {
+        if (nameOrUuid == null) return null;
+        try { var byUuid = manager.factions().byId(UUID.fromString(nameOrUuid)); if (byUuid != null) return byUuid; }
+        catch (IllegalArgumentException ignored) {}
+        for (var f : manager.factions().allFactions())
+            if (f.name().equalsIgnoreCase(nameOrUuid)) return f;
+        return null;
+    }
+
+    private boolean requireLeader(CommandSender sender, FactionsHook.FactionInfo f) {
+        if (!(sender instanceof Player p)) { sender.sendMessage("§7[Crown] Console uses /crown admin …"); return false; }
+        if (f == null) { sender.sendMessage("§c[Crown] You are not in a faction."); return false; }
+        if (!manager.isLeader(f, p.getUniqueId())) { sender.sendMessage("§c[Crown] Only your faction leader can do that."); return false; }
+        return true;
+    }
+
+    @Override
+    public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && args[0].equalsIgnoreCase("admin")) return admin(sender, args);
+        if (!(sender instanceof Player p)) { sender.sendMessage("§7[Crown] Players use /crown in game; console: /crown admin status"); return true; }
+        var f = factionOf(p);
+        if (args.length == 0) { hub.openHub(p); return true; }
+        String sub = args[0].toLowerCase();
+        switch (sub) {
+            case "help" -> help(p);
+            case "status" -> {
+                if (f == null) { p.sendMessage("§c[Crown] You are not in a faction."); return true; }
+                var target = args.length > 1 ? resolveFaction(args[1]) : f;
+                if (target == null) { p.sendMessage("§c[Crown] No such faction."); return true; }
+                status(p, target);
+            }
+            case "diplomacy" -> hub.openDiplomacy(p);
+            case "subjects" -> {
+                if (f == null) { p.sendMessage("§c[Crown] You are not in a faction."); return true; }
+                var d = manager.data();
+                SubjectRec bond = d.subjectOf(f.id());
+                if (bond != null) p.sendMessage("§e[Crown] You answer to §f" + manager.nameOf(bond.overlord)
+                        + " §7(" + bond.type + ", liberty desire " + (int) bond.libertyDesire + ", tribute " + (int) bond.tributeDaily + "/day, " + bond.status + ")");
+                var mine = d.subjectsOf(f.id());
+                if (mine.isEmpty() && bond == null) p.sendMessage("§7[Crown] No subjects, no overlord. A lonely crown.");
+                for (SubjectRec s : mine)
+                    p.sendMessage("§e[Crown] §f" + manager.nameOf(s.subject) + " §7— " + s.type + ", " + s.status
+                            + ", liberty " + (int) s.libertyDesire + ", tribute " + (int) s.tributeDaily + "/day"
+                            + (s.arrears > 0 ? ", arrears " + (int) s.arrears : ""));
+            }
+            case "propose" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown propose <subjugate|protection|union> <faction> [type|sovereign name]"); return true; }
+                var target = resolveFaction(args[2]);
+                if (target == null) { p.sendMessage("§c[Crown] No such faction."); return true; }
+                switch (args[1].toLowerCase()) {
+                    case "subjugate" -> p.sendMessage("§e[Crown] " + manager.propose(f.id(), target.id(), "SUBJUGATION",
+                            args.length > 3 ? args[3].toUpperCase() : "VASSAL", "", false));
+                    case "protection" -> p.sendMessage("§e[Crown] " + manager.propose(f.id(), target.id(), "PROTECTION",
+                            args.length > 3 ? args[3].toUpperCase() : "VASSAL", "", false));
+                    case "union" -> {
+                        if (args.length < 4) { p.sendMessage("§7[Crown] Usage: /crown propose union <faction> <sovereign name>"); return true; }
+                        String sovereign = String.join(" ", java.util.Arrays.copyOfRange(args, 3, args.length));
+                        p.sendMessage("§e[Crown] " + manager.propose(f.id(), target.id(), "UNION", "VASSAL", sovereign, false));
+                    }
+                    default -> p.sendMessage("§7[Crown] Kinds: subjugate, protection, union.");
+                }
+            }
+            case "proposals" -> {
+                if (f == null) { p.sendMessage("§c[Crown] You are not in a faction."); return true; }
+                boolean any = false;
+                for (var pr : manager.data().proposals) {
+                    if (!"PENDING".equals(pr.status)) continue;
+                    if (pr.toFaction.equals(f.id())) { any = true; p.sendMessage("§a[Crown] " + pr.id + " INCOMING " + pr.kind + " from " + manager.nameOf(pr.fromFaction) + " — /crown accept " + pr.id + " · /crown decline " + pr.id); }
+                    else if (pr.fromFaction.equals(f.id())) { any = true; p.sendMessage("§7[Crown] " + pr.id + " outgoing " + pr.kind + " to " + manager.nameOf(pr.toFaction)); }
+                }
+                if (!any) p.sendMessage("§7[Crown] No proposals on any table.");
+            }
+            case "accept", "decline" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length < 2) { p.sendMessage("§7[Crown] Usage: /crown " + sub + " <proposal id> (see /crown proposals)"); return true; }
+                p.sendMessage("§e[Crown] " + manager.respondProposal(f.id(), args[1], sub.equals("accept")));
+            }
+            case "release", "integrate", "reassert" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length < 2) { p.sendMessage("§7[Crown] Usage: /crown " + sub + " <subject faction>"); return true; }
+                var target = resolveFaction(args[1]);
+                if (target == null) { p.sendMessage("§c[Crown] No such faction."); return true; }
+                String result = switch (sub) {
+                    case "release" -> manager.releaseSubject(f.id(), target.id());
+                    case "integrate" -> manager.startIntegration(f.id(), target.id());
+                    default -> manager.reassert(f.id(), target.id());
+                };
+                p.sendMessage("§e[Crown] " + result);
+            }
+            case "claims" -> {
+                if (f == null) { p.sendMessage("§c[Crown] You are not in a faction."); return true; }
+                var mine = manager.data().claimsOf(f.id());
+                if (mine.isEmpty()) p.sendMessage("§7[Crown] You press no claims. History, holy ground, missions and forgery provide them.");
+                for (ClaimRec c : mine)
+                    p.sendMessage("§e[Crown] §f" + c.id + " §7claim on " + manager.nameOf(c.targetFaction) + " at " + c.claimKey + " (" + c.kind + ", since day " + c.createdDay + ")");
+                p.sendMessage("§7[Crown] Claim chips: " + manager.data().claimChips.getOrDefault(f.id().toString(), 0));
+            }
+            case "fabricate" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown fabricate <faction> <claim key world:x:z>"); return true; }
+                var target = resolveFaction(args[1]);
+                if (target == null) { p.sendMessage("§c[Crown] No such faction."); return true; }
+                p.sendMessage("§e[Crown] " + manager.fabricate(f.id(), target.id(), args[2]));
+            }
+            case "renounce" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length < 2) { p.sendMessage("§7[Crown] Usage: /crown renounce <claim id> (see /crown claims)"); return true; }
+                p.sendMessage("§e[Crown] " + manager.renounceClaim(f.id(), args[1]));
+            }
+            case "chip" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length < 2) { p.sendMessage("§7[Crown] Usage: /crown chip <faction>"); return true; }
+                var target = resolveFaction(args[1]);
+                if (target == null) { p.sendMessage("§c[Crown] No such faction."); return true; }
+                p.sendMessage("§e[Crown] " + manager.spendChip(f.id(), target.id()));
+            }
+            case "war" -> hub.openWar(p);
+            case "missions" -> hub.openMissions(p);
+            case "occupation" -> hub.openOccupation(p);
+            case "coalition" -> {
+                if (args.length > 1 && args[1].equalsIgnoreCase("join")) {
+                    if (!requireLeader(p, f)) return true;
+                    if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown coalition join <coalition id>"); return true; }
+                    p.sendMessage("§e[Crown] " + manager.joinCoalition(f.id(), args[2]));
+                } else hub.openCoalition(p);
+            }
+            case "unions" -> hub.openUnions(p);
+            case "unite" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length > 1 && args[1].equalsIgnoreCase("confirm"))
+                    p.sendMessage("§e[Crown] " + manager.confirmUnitedKingdom(f.id()));
+                else
+                    p.sendMessage("§e[Crown] " + manager.proposeUnitedKingdom(f.id()));
+            }
+            case "fund" -> {
+                if (!requireLeader(p, f)) return true;
+                if (args.length < 2) { p.sendMessage("§7[Crown] Usage: /crown fund <pretender id> (see /crown unions)"); return true; }
+                p.sendMessage("§e[Crown] " + manager.fundPretender(f.id(), args[1]));
+            }
+            default -> help(p);
+        }
+        return true;
+    }
+
+    private void status(Player p, FactionsHook.FactionInfo target) {
+        var d = manager.data();
+        p.sendMessage("§6[Crown] " + target.name() + " §7(" + target.governmentId() + ")");
+        p.sendMessage("§7 Legitimacy: §f" + (int) manager.legitimacy(target.id()) + " (" + manager.legitimacyBand(target.id()) + ")");
+        for (String cause : d.legitimacyCausesOf(target.id(), 5)) {
+            String[] parts = cause.split("\\|", 4);
+            if (parts.length == 4) p.sendMessage("§7   " + parts[1] + " — " + parts[3]);
+        }
+        p.sendMessage("§7 Prestige: §f" + (int) manager.prestigeOf(target.id())
+                + " §7· Infamy: §f" + (int) manager.infamyOf(target.id())
+                + " §7· Exhaustion: §f" + (int) manager.exhaustionOf(target.id()));
+        SubjectRec bond = d.subjectOf(target.id());
+        if (bond != null) p.sendMessage("§7 Subject of §f" + manager.nameOf(bond.overlord) + " §7(" + bond.type + ", liberty " + (int) bond.libertyDesire + ")");
+        var pret = d.activePretenderOf(target.id());
+        if (pret != null) p.sendMessage("§c Pretender: " + pret.claimantName + " (strength " + (int) pret.strength + ")");
+    }
+
+    private void help(Player p) {
+        p.sendMessage("§6[Crown] The grand strategy of Argutus — everything also lives in the /crown GUI.");
+        p.sendMessage("§e/crown §7— hub · §e/crown status [faction] §7— legitimacy, prestige, infamy");
+        p.sendMessage("§e/crown subjects §7· §e/crown propose <subjugate|protection|union> <faction> … §7· §e/crown proposals §7· §e/crown accept|decline <id>");
+        p.sendMessage("§e/crown release|integrate|reassert <subject> §7— the overlord's hand");
+        p.sendMessage("§e/crown claims §7· §e/crown fabricate <faction> <world:x:z> §7· §e/crown renounce <id> §7· §e/crown chip <faction>");
+        p.sendMessage("§e/crown war §7· §e/crown missions §7· §e/crown occupation §7· §e/crown coalition [join <id>] §7· §e/crown unions §7· §e/crown unite [confirm] §7· §e/crown fund <pretender>");
+        p.sendMessage("§7Nothing here is upkeep. The world moves at the daily cycle; you make the decisions.");
+    }
+
+    // ------------------------------------------------------------ admin
+
+    private boolean admin(CommandSender sender, String[] args) {
+        if (!sender.hasPermission("argutuscrown.admin") && sender instanceof Player) {
+            sender.sendMessage("§c[Crown] Admin only.");
+            return true;
+        }
+        if (args.length < 2) {
+            sender.sendMessage("§7[Crown] admin: status | daily | subject <sub> <overlord> <type> | endsubject <faction> | event <faction> <delta> <detail> | infamy <faction> <value> | map");
+            return true;
+        }
+        switch (args[1].toLowerCase()) {
+            case "status" -> {
+                var d = manager.data();
+                sender.sendMessage("§6[Crown] factions=" + manager.factions().allFactions().size()
+                        + " subjects=" + d.subjects.size() + " claims=" + d.claims.size()
+                        + " occupations=" + d.occupations.size() + " pretenders=" + d.pretenders.size()
+                        + " coalitions=" + d.coalitions.size() + " unions=" + d.unions.size()
+                        + " cores=" + d.cores.size() + " lastDaily=" + d.lastDailyDate);
+                for (var f : manager.factions().allFactions())
+                    sender.sendMessage("§7 " + f.name() + ": legitimacy " + (int) manager.legitimacy(f.id())
+                            + " (" + manager.legitimacyBand(f.id()) + "), exhaustion " + (int) manager.exhaustionOf(f.id())
+                            + ", infamy " + (int) manager.infamyOf(f.id()) + ", prestige " + (int) manager.prestigeOf(f.id()));
+            }
+            case "daily" -> { manager.runDaily(); sender.sendMessage("§a[Crown] Daily cycle run."); }
+            case "map" -> { manager.refreshMapModes(); sender.sendMessage("§a[Crown] Map layers refreshed (political territory included)."); }
+            case "subject" -> {
+                if (args.length < 5) { sender.sendMessage("§7Usage: /crown admin subject <subject> <overlord> <VASSAL|TRIBUTARY|PUPPET>"); return true; }
+                var sub = resolveFaction(args[2]); var over = resolveFaction(args[3]);
+                if (sub == null || over == null) { sender.sendMessage("§c[Crown] Unknown faction."); return true; }
+                sender.sendMessage("§e[Crown] " + manager.adminSubject(sub.id(), over.id(), args[4].toUpperCase(), "ADMIN"));
+            }
+            case "endsubject" -> {
+                if (args.length < 3) { sender.sendMessage("§7Usage: /crown admin endsubject <faction>"); return true; }
+                var sub = resolveFaction(args[2]);
+                if (sub == null) { sender.sendMessage("§c[Crown] Unknown faction."); return true; }
+                sender.sendMessage("§e[Crown] " + manager.adminEndSubject(sub.id()));
+            }
+            case "event" -> {
+                if (args.length < 5) { sender.sendMessage("§7Usage: /crown admin event <faction> <delta> <detail…> — appends a LEGITIMACY LEDGER event (the only way legitimacy moves)"); return true; }
+                var target = resolveFaction(args[2]);
+                if (target == null) { sender.sendMessage("§c[Crown] Unknown faction."); return true; }
+                double delta;
+                try { delta = Double.parseDouble(args[3]); } catch (NumberFormatException e) { sender.sendMessage("§c[Crown] Delta must be a number."); return true; }
+                String detail = String.join(" ", java.util.Arrays.copyOfRange(args, 4, args.length));
+                sender.sendMessage("§e[Crown] " + manager.adminLegitimacyEvent(target.id(), delta, detail));
+            }
+            case "infamy" -> {
+                if (args.length < 4) { sender.sendMessage("§7Usage: /crown admin infamy <faction> <value>"); return true; }
+                var target = resolveFaction(args[2]);
+                if (target == null) { sender.sendMessage("§c[Crown] Unknown faction."); return true; }
+                try {
+                    manager.data().infamy.put(target.id().toString(), Double.parseDouble(args[3]));
+                    manager.save();
+                    sender.sendMessage("§a[Crown] Infamy of " + target.name() + " set to " + args[3] + ".");
+                } catch (NumberFormatException e) { sender.sendMessage("§c[Crown] Value must be a number."); }
+            }
+            default -> sender.sendMessage("§7[Crown] admin: status | daily | subject | endsubject | event | infamy | map");
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------ tab completion
+
+    private static final List<String> SUBS = List.of("help", "status", "diplomacy", "subjects", "propose", "proposals",
+            "accept", "decline", "release", "integrate", "reassert", "claims", "fabricate", "renounce", "chip",
+            "war", "missions", "occupation", "coalition", "unions", "unite", "fund", "admin");
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        List<String> out = new ArrayList<>();
+        if (args.length == 1) {
+            for (String s : SUBS) if (s.startsWith(args[0].toLowerCase())) out.add(s);
+            return out;
+        }
+        String sub = args[0].toLowerCase();
+        if (args.length == 2) {
+            switch (sub) {
+                case "status", "release", "integrate", "reassert", "fabricate", "chip" ->
+                        { for (var f : manager.factions().allFactions()) if (f.name().toLowerCase().startsWith(args[1].toLowerCase())) out.add(f.name()); }
+                case "propose" -> { for (String k : List.of("subjugate", "protection", "union")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
+                case "accept", "decline" -> {
+                    for (var pr : manager.data().proposals)
+                        if ("PENDING".equals(pr.status) && pr.id.toLowerCase().startsWith(args[1].toLowerCase())) out.add(pr.id);
+                }
+                case "renounce" -> {
+                    if (sender instanceof Player p) {
+                        var f = factionOf(p);
+                        if (f != null) for (ClaimRec c : manager.data().claimsOf(f.id()))
+                            if (c.id.toLowerCase().startsWith(args[1].toLowerCase())) out.add(c.id);
+                    }
+                }
+                case "fund" -> {
+                    for (var pr : manager.data().pretenders)
+                        if ("ACTIVE".equals(pr.status) && pr.id.toLowerCase().startsWith(args[1].toLowerCase())) out.add(pr.id);
+                }
+                case "coalition" -> { if ("join".startsWith(args[1].toLowerCase())) out.add("join"); }
+                case "unite" -> { if ("confirm".startsWith(args[1].toLowerCase())) out.add("confirm"); }
+                case "admin" -> { for (String k : List.of("status", "daily", "subject", "endsubject", "event", "infamy", "map")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
+                default -> {}
+            }
+            return out;
+        }
+        if (args.length == 3 && sub.equals("propose"))
+            for (var f : manager.factions().allFactions()) if (f.name().toLowerCase().startsWith(args[2].toLowerCase())) out.add(f.name());
+        if (args.length == 4 && sub.equals("propose") && args[1].equalsIgnoreCase("subjugate") || args.length == 4 && sub.equals("propose") && args[1].equalsIgnoreCase("protection"))
+            for (String t : List.of("VASSAL", "TRIBUTARY", "PUPPET")) if (t.startsWith(args[3].toUpperCase())) out.add(t);
+        if (args.length == 3 && sub.equals("fabricate") && sender instanceof Player p) {
+            var target = resolveFaction(args[1]);
+            if (target != null) for (String key : target.claims()) if (key.startsWith(args[2])) out.add(key);
+        }
+        if (args.length == 3 && sub.equals("coalition") && args[1].equalsIgnoreCase("join"))
+            for (var c : manager.data().coalitions)
+                if (!"RESOLVED".equals(c.status) && c.id.toLowerCase().startsWith(args[2].toLowerCase())) out.add(c.id);
+        return out;
+    }
+}
