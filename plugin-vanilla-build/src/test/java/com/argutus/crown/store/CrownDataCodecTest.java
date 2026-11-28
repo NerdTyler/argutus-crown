@@ -65,6 +65,36 @@ class CrownDataCodecTest {
     }
 
     @Test
+    void unionRuntimeFieldsRoundTrip() {
+        CrownData d = new CrownData();
+        UUID senior = UUID.randomUUID(), junior = UUID.randomUUID();
+        UnionRec u = new UnionRec(senior, junior, "Queen Aelfgith", 9);
+        u.sovereignId = "npc-record-42";
+        u.strain = 47.5;
+        u.strainDaysAbove = 2;
+        u.juniorAmendmentsSeen = 3;
+        d.unions.add(u);
+        d.grantWarAssent(junior, 100, 107);
+        d.archivedCharters.add(junior + "|" + senior + "|120|monarchy|CHARTER");
+
+        CrownData back = CrownData.fromMap(d.toMap());
+        UnionRec b = back.unionInvolving(junior);
+        assertEquals("npc-record-42", b.sovereignId);
+        assertEquals(47.5, b.strain, 0.001);
+        assertEquals(2, b.strainDaysAbove);
+        assertEquals(3, b.juniorAmendmentsSeen);
+        assertEquals(1, back.archivedCharters.size());
+        assertTrue(back.archivedCharters.get(0).contains("monarchy"));
+        // Assent window: live through the expiry day, dead after.
+        assertTrue(back.hasLiveWarAssent(junior, 100));
+        assertTrue(back.hasLiveWarAssent(junior, 107));
+        assertEquals(107, back.warAssentExpiry(junior, 105));
+        assertEquals(-1, back.warAssentExpiry(junior, 108));
+        assertTrue(!back.hasLiveWarAssent(junior, 108));
+        assertTrue(!back.hasLiveWarAssent(senior, 100)); // assent belongs to the junior only
+    }
+
+    @Test
     void missionStateRoundTrips() {
         CrownData d = new CrownData();
         UUID f = UUID.randomUUID();

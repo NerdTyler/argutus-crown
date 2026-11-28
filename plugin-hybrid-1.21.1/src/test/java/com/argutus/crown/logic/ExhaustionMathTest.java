@@ -66,4 +66,16 @@ class ExhaustionMathTest {
         assertEquals(50.0, exact[0], 0.001);
         assertEquals(50.0, exact[1], 0.001);
     }
+
+    @Test void espionageFogNarrowsOnlyWhenItReports() {
+        // §C3 1.1.0 consumer contract: a reported width >= 0 wins...
+        assertEquals(5.0, ExhaustionMath.effectiveFogWidth(5, 15), 0.001);   // spies narrow the band
+        assertEquals(0.0, ExhaustionMath.effectiveFogWidth(0, 15), 0.001);   // perfect access: exact read
+        assertEquals(22.0, ExhaustionMath.effectiveFogWidth(22, 15), 0.001); // a reported width is used as reported
+        // ...and any negative report (no data / API absent) falls back to
+        // the config default EXACTLY as Crown 1.0.0 behaved.
+        assertEquals(15.0, ExhaustionMath.effectiveFogWidth(-1, 15), 0.001);
+        assertEquals(15.0, ExhaustionMath.effectiveFogWidth(-0.5, 15), 0.001);
+        assertEquals(8.0, ExhaustionMath.effectiveFogWidth(-1, 8), 0.001);    // the fallback IS the config value, whatever it is
+    }
 }

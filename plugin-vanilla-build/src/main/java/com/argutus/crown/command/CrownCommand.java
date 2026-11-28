@@ -76,14 +76,23 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                 if (f == null) { p.sendMessage("§c[Crown] You are not in a faction."); return true; }
                 var d = manager.data();
                 SubjectRec bond = d.subjectOf(f.id());
-                if (bond != null) p.sendMessage("§e[Crown] You answer to §f" + manager.nameOf(bond.overlord)
+                if (bond != null && "UNION".equals(bond.type))
+                    p.sendMessage("§6[Crown] PERSONAL UNION: §f" + manager.nameOf(bond.overlord)
+                            + " §7wears your crown too — no tribute, mutual defence automatic, your government and constitution your own (" + bond.status + ")");
+                else if (bond != null) p.sendMessage("§e[Crown] You answer to §f" + manager.nameOf(bond.overlord)
                         + " §7(" + bond.type + ", liberty desire " + (int) bond.libertyDesire + ", tribute " + (int) bond.tributeDaily + "/day, " + bond.status + ")");
                 var mine = d.subjectsOf(f.id());
                 if (mine.isEmpty() && bond == null) p.sendMessage("§7[Crown] No subjects, no overlord. A lonely crown.");
-                for (SubjectRec s : mine)
+                for (SubjectRec s : mine) {
+                    if ("UNION".equals(s.type)) {
+                        p.sendMessage("§6[Crown] §f" + manager.nameOf(s.subject) + " §7— PERSONAL UNION partner, " + s.status
+                                + " (no tribute; mutual defence automatic)");
+                        continue;
+                    }
                     p.sendMessage("§e[Crown] §f" + manager.nameOf(s.subject) + " §7— " + s.type + ", " + s.status
                             + ", liberty " + (int) s.libertyDesire + ", tribute " + (int) s.tributeDaily + "/day"
                             + (s.arrears > 0 ? ", arrears " + (int) s.arrears : ""));
+                }
             }
             case "propose" -> {
                 if (!requireLeader(p, f)) return true;
@@ -167,7 +176,39 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                     p.sendMessage("§e[Crown] " + manager.joinCoalition(f.id(), args[2]));
                 } else hub.openCoalition(p);
             }
-            case "unions" -> hub.openUnions(p);
+            case "unions" -> {
+                if (args.length > 1 && args[1].equalsIgnoreCase("list")) {
+                    boolean any = false;
+                    for (var u : manager.data().unions) {
+                        if (!"ACTIVE".equals(u.status)) continue;
+                        any = true;
+                        p.sendMessage("§6[Crown] PERSONAL UNION: §f" + manager.nameOf(u.senior) + " §7(senior) + §f"
+                                + manager.nameOf(u.junior) + " §7(junior) under " + u.sovereignName
+                                + " — age " + (CrownManager.today() - u.sinceDay) + "d, strain " + (int) u.strain
+                                + ", United Kingdom " + (manager.unitedKingdomUnlocked(u) ? "UNLOCKED" : "locked"));
+                    }
+                    if (!any) p.sendMessage("§7[Crown] No personal unions stand in the world.");
+                } else if (args.length > 1 && args[1].equalsIgnoreCase("info")) {
+                    var target = args.length > 2 ? resolveFaction(args[2]) : f;
+                    if (target == null) { p.sendMessage("§c[Crown] No such faction."); return true; }
+                    var u = manager.data().unionInvolving(target.id());
+                    if (u == null) { p.sendMessage("§7[Crown] " + target.name() + " stands in no personal union."); return true; }
+                    boolean senior = u.senior.equals(target.id());
+                    p.sendMessage("§6[Crown] Personal union of §f" + manager.nameOf(u.senior) + " §7+ §f" + manager.nameOf(u.junior));
+                    p.sendMessage("§7 Sovereign: §f" + u.sovereignName + " §7· " + target.name() + " is the " + (senior ? "SENIOR" : "JUNIOR") + " partner");
+                    p.sendMessage("§7 Age: §f" + (CrownManager.today() - u.sinceDay) + " days §7· Strain: §f" + (int) u.strain
+                            + " §7· Status: §f" + u.status);
+                    p.sendMessage("§7 Law: no tribute · mutual defence automatic · the junior's separate wars need the sovereign's assent");
+                    long exp = manager.warAssentExpiry(u.junior);
+                    p.sendMessage("§7 War assent: §f" + (exp >= 0 ? "GRANTED until day " + exp : "not granted")
+                            + " §7· United Kingdom: §f" + (manager.unitedKingdomUnlocked(u) ? "UNLOCKED (/crown unite)" : "locked — a full generation with legitimacy in both crowns"));
+                } else if (args.length > 1 && args[1].equalsIgnoreCase("assent")) {
+                    if (!requireLeader(p, f)) return true;
+                    var u = manager.data().unionInvolving(f.id());
+                    if (u == null || !u.senior.equals(f.id())) { p.sendMessage("§c[Crown] Only the senior partner's leader grants war assent."); return true; }
+                    p.sendMessage("§e[Crown] " + manager.grantWarAssent(f.id(), u.junior));
+                } else hub.openUnions(p);
+            }
             case "unite" -> {
                 if (!requireLeader(p, f)) return true;
                 if (args.length > 1 && args[1].equalsIgnoreCase("confirm"))
@@ -208,7 +249,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
         p.sendMessage("§e/crown subjects §7· §e/crown propose <subjugate|protection|union> <faction> … §7· §e/crown proposals §7· §e/crown accept|decline <id>");
         p.sendMessage("§e/crown release|integrate|reassert <subject> §7— the overlord's hand");
         p.sendMessage("§e/crown claims §7· §e/crown fabricate <faction> <world:x:z> §7· §e/crown renounce <id> §7· §e/crown chip <faction>");
-        p.sendMessage("§e/crown war §7· §e/crown missions §7· §e/crown occupation §7· §e/crown coalition [join <id>] §7· §e/crown unions §7· §e/crown unite [confirm] §7· §e/crown fund <pretender>");
+        p.sendMessage("§e/crown war §7· §e/crown missions §7· §e/crown occupation §7· §e/crown coalition [join <id>] §7· §e/crown unions [list|info [faction]|assent] §7· §e/crown unite [confirm] §7· §e/crown fund <pretender>");
         p.sendMessage("§7Nothing here is upkeep. The world moves at the daily cycle; you make the decisions.");
     }
 
@@ -235,6 +276,13 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("§7 " + f.name() + ": legitimacy " + (int) manager.legitimacy(f.id())
                             + " (" + manager.legitimacyBand(f.id()) + "), exhaustion " + (int) manager.exhaustionOf(f.id())
                             + ", infamy " + (int) manager.infamyOf(f.id()) + ", prestige " + (int) manager.prestigeOf(f.id()));
+                for (var u : d.unions) {
+                    if (!"ACTIVE".equals(u.status)) continue;
+                    sender.sendMessage("§7 UNION " + manager.nameOf(u.senior) + " (senior) + " + manager.nameOf(u.junior)
+                            + " (junior) under " + u.sovereignName + ": age " + (CrownManager.today() - u.sinceDay)
+                            + "d, strain " + (int) u.strain + " (daysAbove " + u.strainDaysAbove + "), assentExpiry "
+                            + manager.warAssentExpiry(u.junior) + ", UK " + (manager.unitedKingdomUnlocked(u) ? "UNLOCKED" : "locked"));
+                }
             }
             case "daily" -> { manager.runDaily(); sender.sendMessage("§a[Crown] Daily cycle run."); }
             case "map" -> { manager.refreshMapModes(); sender.sendMessage("§a[Crown] Map layers refreshed (political territory included)."); }
@@ -309,12 +357,15 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                         if ("ACTIVE".equals(pr.status) && pr.id.toLowerCase().startsWith(args[1].toLowerCase())) out.add(pr.id);
                 }
                 case "coalition" -> { if ("join".startsWith(args[1].toLowerCase())) out.add("join"); }
+                case "unions" -> { for (String k : List.of("list", "info", "assent")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
                 case "unite" -> { if ("confirm".startsWith(args[1].toLowerCase())) out.add("confirm"); }
                 case "admin" -> { for (String k : List.of("status", "daily", "subject", "endsubject", "event", "infamy", "map")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
                 default -> {}
             }
             return out;
         }
+        if (args.length == 3 && sub.equals("unions") && args[1].equalsIgnoreCase("info"))
+            for (var f : manager.factions().allFactions()) if (f.name().toLowerCase().startsWith(args[2].toLowerCase())) out.add(f.name());
         if (args.length == 3 && sub.equals("propose"))
             for (var f : manager.factions().allFactions()) if (f.name().toLowerCase().startsWith(args[2].toLowerCase())) out.add(f.name());
         if (args.length == 4 && sub.equals("propose") && args[1].equalsIgnoreCase("subjugate") || args.length == 4 && sub.equals("propose") && args[1].equalsIgnoreCase("protection"))

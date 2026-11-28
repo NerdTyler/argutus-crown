@@ -57,4 +57,16 @@ public final class ExhaustionMath {
         double w = Math.max(0, fogWidth);
         return new double[]{Math.max(0.0, value - w), Math.min(100.0, value + w)};
     }
+
+    /**
+     * §C3 fog narrowing (1.1.0 consumer): NPCs' espionage API reports a
+     * narrowed fog width for a viewer/target pair (contract:
+     * {@code espionageFogWidth(viewer, target)} on the NPCs manager,
+     * negative = no data). A reported width of 0 or more WINS over the
+     * config default; any negative report (or an absent API) falls back
+     * to the config default EXACTLY as Crown 1.0.0 behaved.
+     */
+    public static double effectiveFogWidth(double espionageWidth, double configDefault) {
+        return espionageWidth >= 0 ? espionageWidth : Math.max(0, configDefault);
+    }
 }

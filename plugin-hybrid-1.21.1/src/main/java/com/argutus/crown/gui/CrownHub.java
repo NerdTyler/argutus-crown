@@ -134,7 +134,11 @@ public final class CrownHub implements Listener {
                     "§7Strength: §f" + (int) pret.strength, "§7Foreign funding: §f" + (int) pret.fundingTotal,
                     "§7Legitimacy is the cure."));
         SubjectRec bond = d.subjectOf(f.id());
-        if (bond != null)
+        if (bond != null && "UNION".equals(bond.type))
+            inv.setItem(46, item(Material.GOLDEN_APPLE, "§6Personal union under " + manager.nameOf(bond.overlord),
+                    "§7Bond: §fPERSONAL UNION — no tribute, mutual defence automatic",
+                    "§7Your government, constitution and people remain your own."));
+        else if (bond != null)
             inv.setItem(46, item(Material.LEAD, "§eYou answer to " + manager.nameOf(bond.overlord),
                     "§7Bond: §f" + bond.type, "§7Liberty desire: §f" + (int) bond.libertyDesire,
                     "§7Tribute: §f" + (int) bond.tributeDaily + "/day"));
@@ -153,13 +157,26 @@ public final class CrownHub implements Listener {
         int slot = 0;
         for (SubjectRec s : d.subjectsOf(f.id())) {
             if (slot >= 27) break;
+            if ("UNION".equals(s.type)) {
+                // §C11: union partners are shown DISTINCTLY — a shared crown, not a yoke.
+                act(p, inv, slot++, item(Material.GOLDEN_APPLE, "§6" + manager.nameOf(s.subject) + " — PERSONAL UNION partner",
+                        "§7Two kingdoms, one crown. No tribute. Mutual defence automatic.",
+                        "§7It keeps its own government, constitution and people.",
+                        "§7Status: §f" + s.status), "subject:" + s.subject);
+                continue;
+            }
             act(p, inv, slot++, item(Material.IRON_BARS, "§e" + manager.nameOf(s.subject) + " — your " + s.type.toLowerCase(),
                     "§7Status: §f" + s.status, "§7Liberty desire: §f" + (int) s.libertyDesire,
                     "§7Tribute: §f" + (int) s.tributeDaily + "/day" + (s.arrears > 0 ? " §c(arrears " + (int) s.arrears + ")" : ""),
                     s.integrationStartDay >= 0 ? "§aIntegration under way" : "§7Click to manage"), "subject:" + s.subject);
         }
         SubjectRec bond = d.subjectOf(f.id());
-        if (bond != null)
+        if (bond != null && "UNION".equals(bond.type))
+            inv.setItem(27, item(Material.GOLDEN_APPLE, "§6Your crown is in PERSONAL UNION under " + manager.nameOf(bond.overlord),
+                    "§7No tribute. Mutual defence automatic. Your government,",
+                    "§7constitution and people remain your own.",
+                    "§7Status: §f" + bond.status));
+        else if (bond != null)
             inv.setItem(27, item(Material.LEAD, "§eYour bond: " + bond.type.toLowerCase() + " of " + manager.nameOf(bond.overlord),
                     "§7Liberty desire: §f" + (int) bond.libertyDesire, "§7Status: §f" + bond.status));
         slot = 28;
@@ -192,6 +209,16 @@ public final class CrownHub implements Listener {
         if (s == null || !s.overlord.equals(f.id())) { openDiplomacy(p); return; }
         Inventory inv = inv("Subject", 27);
         begin(p, "SUBJECT", inv);
+        if ("UNION".equals(s.type)) {
+            // §C11: a union partner is not managed like a subject — no release, no integration, no tribute ledger.
+            inv.setItem(4, item(Material.GOLDEN_APPLE, "§6" + manager.nameOf(s.subject) + " — PERSONAL UNION partner",
+                    "§7Status: §f" + s.status,
+                    "§7No tribute, no liberty ledger, no absorption.",
+                    "§7The bond is the shared sovereign; it is governed",
+                    "§7from the Unions panel (strain, assent, United Kingdom)."));
+            p.openInventory(inv);
+            return;
+        }
         inv.setItem(4, item(Material.IRON_BARS, "§e" + manager.nameOf(s.subject) + " — " + s.type.toLowerCase(),
                 "§7Status: §f" + s.status, "§7Liberty desire: §f" + (int) s.libertyDesire,
                 "§7Tribute: §f" + (int) s.tributeDaily + "/day", "§7Arrears: §f" + (int) s.arrears));
@@ -285,7 +312,6 @@ public final class CrownHub implements Listener {
         if (f == null) { openHub(p); return; }
         Inventory inv = inv("War", 54);
         begin(p, "WAR", inv);
-        double fog = manager.plugin().getConfig().getDouble("exhaustion.enemy-fog", 15);
         double high = manager.plugin().getConfig().getDouble("exhaustion.band-high", 50);
         double extreme = manager.plugin().getConfig().getDouble("exhaustion.band-extreme", 80);
         int slot = 0;
@@ -299,6 +325,8 @@ public final class CrownHub implements Listener {
             any = true;
             double mine = manager.exhaustionOf(f.id());
             double theirs = manager.exhaustionOf(enemy);
+            // §C3: espionage narrows the fog when NPCs reports a width; otherwise the config default rules (1.0.0 behaviour).
+            double fog = manager.enemyFogWidth(f.id(), enemy);
             double[] band = ExhaustionMath.foggedBand(theirs, fog);
             inv.setItem(slot++, item(Material.IRON_SWORD, "§eWar with " + manager.nameOf(enemy),
                     "§7Your exhaustion: §f" + (int) mine + " (" + ExhaustionMath.band(mine, high, extreme) + ")",
@@ -422,15 +450,22 @@ public final class CrownHub implements Listener {
         } else {
             boolean senior = u.senior.equals(f.id());
             UUID other = senior ? u.junior : u.senior;
+            long assentExp = manager.warAssentExpiry(u.junior);
             inv.setItem(4, item(Material.GOLDEN_APPLE, "§6Personal union with " + manager.nameOf(other),
                     "§7Sovereign: §f" + u.sovereignName,
                     "§7You are the " + (senior ? "SENIOR" : "JUNIOR") + " partner",
                     "§7Union age: §f" + (CrownManager.today() - u.sinceDay) + " days · strain " + (int) u.strain,
+                    "§7No tribute · mutual defence automatic · separate wars need the sovereign's assent",
+                    "§7War assent: §f" + (assentExp >= 0 ? "GRANTED until day " + assentExp : "not granted"),
                     "§7United Kingdom: §f" + (manager.unitedKingdomUnlocked(u) ? "UNLOCKED" : "not yet — a generation, with legitimacy in both crowns")));
             if (manager.isLeader(f, p.getUniqueId())) {
-                if (senior) act(p, inv, 45, item(Material.GOLDEN_HELMET, "§6Propose the UNITED KINGDOM",
-                        "§7The only peaceful full merge in the world"), "do:unite-propose");
-                else act(p, inv, 45, item(Material.GOLDEN_HELMET, "§6Confirm the UNITED KINGDOM",
+                if (senior) {
+                    act(p, inv, 45, item(Material.GOLDEN_HELMET, "§6Propose the UNITED KINGDOM",
+                            "§7The only peaceful full merge in the world"), "do:unite-propose");
+                    act(p, inv, 46, item(Material.IRON_SWORD, "§eGrant war assent",
+                            "§7Let your junior partner wage a separate war",
+                            "§7with the union's blessing"), "do:unite-assent");
+                } else act(p, inv, 45, item(Material.GOLDEN_HELMET, "§6Confirm the UNITED KINGDOM",
                         "§7If the senior partner has proposed it"), "do:unite-confirm");
             }
         }
@@ -572,6 +607,10 @@ public final class CrownHub implements Listener {
                     case "reassert" -> p.sendMessage("§e[Crown] " + manager.reassert(f.id(), UUID.fromString(parts[2])));
                     case "unite-propose" -> p.sendMessage("§e[Crown] " + manager.proposeUnitedKingdom(f.id()));
                     case "unite-confirm" -> p.sendMessage("§e[Crown] " + manager.confirmUnitedKingdom(f.id()));
+                    case "unite-assent" -> {
+                        var u2 = manager.data().unionInvolving(f.id());
+                        if (u2 != null) p.sendMessage("§e[Crown] " + manager.grantWarAssent(f.id(), u2.junior));
+                    }
                     default -> { return; }
                 }
                 openDiplomacy(p);

@@ -59,4 +59,49 @@ public final class UnionMath {
                 + (successionRetest ? retestWeight : 0.0);
         return Math.max(0.0, Math.min(100.0, next));
     }
+
+    // ---- §C11 runtime (1.1.0): the union special case, as pure rules ----
+
+    /**
+     * HARD INVARIANT (§C11): a UNION subject record is exempt from the
+     * standard §C1 subject obligations — NO tribute schedule, NO liberty
+     * desire, NO protection-duty bookkeeping, NO integration path. The
+     * junior partner keeps its own government, constitution, Director
+     * and citizens; the bond is the shared sovereign, nothing else.
+     * CrownManager's subject machinery consults this single predicate
+     * for every obligation branch, so the exemption cannot drift.
+     */
+    public static boolean exemptFromSubjectObligations(String subjectType) {
+        return "UNION".equals(subjectType);
+    }
+
+    /**
+     * Constitution-respect signal (§C11 union strain): an amendment to
+     * the JUNIOR partner's constitution carried by a DECREE-class rule
+     * (the sovereign's own hand — Factions ConstitutionMath
+     * AmendmentRule CROWN_DECREE / LEADER_DECREE) is the sovereign
+     * ruling the junior by fiat instead of respecting its charter.
+     * Amendments carried by the junior's own deliberative rules
+     * (supermajorities, councils, assemblies, tenets, custom) are the
+     * junior governing itself and never strain the union.
+     */
+    public static boolean isDecreeVia(String amendmentVia) {
+        return "CROWN_DECREE".equals(amendmentVia) || "LEADER_DECREE".equals(amendmentVia);
+    }
+
+    /**
+     * Sustained-strain dissolution (§C11): strain at or above the
+     * dissolution threshold for at least {@code sustainedDays}
+     * consecutive days means the union dissolves at the next succession
+     * re-test. A single bad day never dissolves a union.
+     */
+    public static boolean dissolutionDue(double strain, int daysAboveThreshold,
+                                         double threshold, int sustainedDays) {
+        return strain >= threshold && daysAboveThreshold >= Math.max(1, sustainedDays);
+    }
+
+    /** A parting is CONTESTED when it happens under high strain; below the line it is a peaceful parting of crowns. */
+    public static boolean contested(double strain, double contestedThreshold) {
+        return strain >= contestedThreshold;
+    }
 }

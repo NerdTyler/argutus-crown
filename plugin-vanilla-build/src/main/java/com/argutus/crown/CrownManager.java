@@ -420,7 +420,7 @@ public final class CrownManager {
                     data.claimantPool.add(f.id() + "|" + oldLeader + "|FORMER_LEADER|" + now);
                 data.leaderHistory.put(key, current);
                 data.leaderSince.put(key, now);
-                unionRetest(f.id(), false, now);
+                unionRetest(f.id(), now);
             }
         }
     }
@@ -480,7 +480,7 @@ public final class CrownManager {
             if (subject == null || overlord == null) { rec.status = "ENDED"; continue; }
 
             // Protection duty (§C1): a subject at war whose overlord will not come.
-            if (!"UNION".equals(rec.type)) checkProtectionDuty(rec, subject, now);
+            if (!UnionMath.exemptFromSubjectObligations(rec.type)) checkProtectionDuty(rec, subject, now);
 
             if ("REBELLING".equals(rec.status)) {
                 if (now - rec.rebellionStartDay >= cfgI("subjects.liberty.rebellion-grace-days", 3)) {
@@ -505,7 +505,7 @@ public final class CrownManager {
             }
 
             // Tribute (auto-transferred; DEMANDING subjects pay half until heard)
-            if (!"UNION".equals(rec.type)) {
+            if (!UnionMath.exemptFromSubjectObligations(rec.type)) {
                 rec.tributeDaily = tributeFor(rec.type, subject.claimCount());
                 double due = "DEMANDING".equals(rec.status) ? rec.tributeDaily / 2.0 : rec.tributeDaily;
                 double moved = factions.transfer(rec.subject, rec.overlord, due);
@@ -513,7 +513,7 @@ public final class CrownManager {
             }
 
             // Liberty desire (§C1) — unions are held by a person, not by fear of exit
-            if (!"UNION".equals(rec.type)) {
+            if (!UnionMath.exemptFromSubjectObligations(rec.type)) {
                 double burden = rec.tributeDaily / (rec.tributeDaily + subject.treasuryBalance() * 0.1 + 10.0);
                 String sfA = faith.stateFaithOf(rec.subject), sfB = faith.stateFaithOf(rec.overlord);
                 double kinship = 0.1;
@@ -801,32 +801,187 @@ public final class CrownManager {
 
     // ---- unions (§C11) ----
     private void processUnions(List<FactionsHook.FactionInfo> all, Map<UUID, FactionsHook.FactionInfo> byId, long now) {
-        for (UnionRec u : data.unions) {
+        // FORMATION (§C11 trigger): one person FIRST in two factions'
+        // active lines at once. The trigger math is NPCs' UnionMath,
+        // cited through NpcsHook; the lines are NPCs §28.13 data. No
+        // player act exists here — marriage is the road, the daily
+        // cycle is the witness (§C0 no-maintenance law).
+        if (plugin.getConfig().getBoolean("unions.formation-enabled", true) && npcs.available())
+            evaluateUnionFormation(all, byId, now);
+
+        for (UnionRec u : new ArrayList<>(data.unions)) {
             if (!"ACTIVE".equals(u.status)) continue;
             if (!byId.containsKey(u.senior) || !byId.containsKey(u.junior)) { u.status = "DISSOLVED"; continue; }
-            u.strain = Math.max(0, u.strain - 1); // time heals, slowly
+
+            // Per-generation survival: a succession on the NPCs side
+            // (a new first-in-line in either partner) ends the union by
+            // inheritance law even when no Factions leadership changed.
+            if (!u.sovereignId.isEmpty() && npcs.available()) {
+                String firstSenior = npcs.firstInLine(u.senior);
+                String firstJunior = npcs.firstInLine(u.junior);
+                boolean lostSenior = firstSenior != null && !npcs.unionSurvivesSuccession(u.sovereignId, firstSenior);
+                boolean lostJunior = firstJunior != null && !npcs.unionSurvivesSuccession(u.sovereignId, firstJunior);
+                if (lostSenior || lostJunior) { endUnion(u, "INHERITANCE", now); continue; }
+            }
+
+            // Constitution strain: decree-class amendments imposed on
+            // the JUNIOR's charter since the watermark are the
+            // sovereign ruling the junior by fiat (§C11 union law).
+            var amendments = factions.constitutionAmendments(u.junior);
+            if (u.juniorAmendmentsSeen > amendments.size()) u.juniorAmendmentsSeen = amendments.size(); // charter replaced wholesale: re-baseline
+            for (int i = u.juniorAmendmentsSeen; i < amendments.size(); i++) {
+                if (UnionMath.isDecreeVia(amendments.get(i).via()))
+                    u.strain = UnionMath.strainAfter(u.strain, true, false, false,
+                            cfg("unions.strain-constitution-violation", 25), 0);
+            }
+            u.juniorAmendmentsSeen = amendments.size();
+
+            // Time heals, slowly; sustained time above the line is counted for dissolution.
+            u.strain = Math.max(0, u.strain - cfg("unions.strain-decay-per-day", 1));
+            if (u.strain >= cfg("unions.strain-dissolution", 60)) u.strainDaysAbove++;
+            else u.strainDaysAbove = 0;
         }
     }
 
-    /** Re-test a union after a succession in one partner. sovereignChanged
-     *  ends it by inheritance law; otherwise strain accrues and may dissolve it. */
-    public void unionRetest(UUID factionId, boolean sovereignChanged, long now) {
+    /** The §C11 formation evaluation: scan every pair of factions for one person heading both active lines. */
+    private void evaluateUnionFormation(List<FactionsHook.FactionInfo> all, Map<UUID, FactionsHook.FactionInfo> byId, long now) {
+        Map<UUID, String> firsts = new HashMap<>();
+        for (var f : all) {
+            String first = npcs.firstInLine(f.id());
+            if (first != null && !first.isEmpty()) firsts.put(f.id(), first);
+        }
+        List<UUID> ids = new ArrayList<>(firsts.keySet());
+        for (int i = 0; i < ids.size(); i++) {
+            for (int j = i + 1; j < ids.size(); j++) {
+                UUID a = ids.get(i), b = ids.get(j);
+                if (!npcs.unionTrigger(firsts.get(a), firsts.get(b))) continue;
+                // One bond per crown: neither partner may already stand in a union or under an overlord.
+                if (data.unionInvolving(a) != null || data.unionInvolving(b) != null) continue;
+                if (data.subjectOf(a) != null || data.subjectOf(b) != null) continue;
+                formUnion(byId.get(a), byId.get(b), firsts.get(a), now);
+            }
+        }
+    }
+
+    /** Seal a personal union between two factions under one sovereign (person id from NPCs succession data). */
+    public void formUnion(FactionsHook.FactionInfo a, FactionsHook.FactionInfo b, String sovereignId, long now) {
+        if (a == null || b == null || sovereignId == null) return;
+        String juniorId = npcs.juniorPartner(a.id(), a.claimCount(), b.id(), b.claimCount());
+        UUID junior = UUID.fromString(juniorId);
+        UUID senior = junior.equals(a.id()) ? b.id() : a.id();
+        String sovereignName = npcs.personName(sovereignId);
+        if (sovereignName.isEmpty()) sovereignName = sovereignId;
+        UnionRec u = new UnionRec(senior, junior, sovereignName, now);
+        u.sovereignId = sovereignId;
+        u.juniorAmendmentsSeen = factions.constitutionAmendments(junior).size();
+        data.unions.add(u);
+        // The §C1 subject link, special-cased: type UNION is exempt from
+        // tribute, liberty and protection duty by UnionMath's invariant.
+        data.subjects.add(new SubjectRec(junior, senior, "UNION", "UNION", now, 0));
+        core.annals("UNION", "A personal union: " + sovereignName + " stands first in the lines of both "
+                + nameOf(senior) + " and " + nameOf(junior) + " — two kingdoms, one crown. "
+                + nameOf(junior) + " keeps its own government, constitution and people.");
+        notifyLeader(senior, "A PERSONAL UNION is yours: " + sovereignName + " wears both crowns. "
+                + nameOf(junior) + " is your junior partner — no tribute, mutual defence, its charter its own.");
+        notifyLeader(junior, "A PERSONAL UNION: " + sovereignName + " wears both crowns. You keep your government, "
+                + "constitution and people; the senior crown defends you, and separate wars need its assent. (/crown unions)");
+        plugin.getLogger().info("Personal union formed: " + senior + " (senior) + " + junior + " (junior) under " + sovereignName + ".");
+    }
+
+    /** End an active union: INHERITANCE (a different heir — peaceful or
+     *  contested by strain) or STRAIN (sustained strain, dissolved at a
+     *  succession re-test — always contested). The UNION subject link
+     *  ends with it; nothing else about either faction changes. */
+    private void endUnion(UnionRec u, String how, long now) {
+        u.status = "DISSOLVED";
+        SubjectRec link = data.subjectOf(u.junior);
+        if (link != null && "UNION".equals(link.type)) link.status = "ENDED";
+        boolean contested = "STRAIN".equals(how) || UnionMath.contested(u.strain, cfg("unions.strain-contested", 40));
+        String text = "INHERITANCE".equals(how)
+                ? "The personal union of " + nameOf(u.senior) + " and " + nameOf(u.junior) + " ends by inheritance — "
+                    + (contested ? "a contested parting, the crowns divided under old grievances."
+                                 : "the crowns part in peace, as the law of succession provides.")
+                : "The personal union of " + nameOf(u.senior) + " and " + nameOf(u.junior)
+                    + " dissolves under sustained strain — the junior crown will no longer be ruled by fiat.";
+        core.annals("UNION", text);
+        notifyLeader(u.senior, "Your personal union with " + nameOf(u.junior) + " has ended.");
+        notifyLeader(u.junior, "Your personal union with " + nameOf(u.senior) + " has ended.");
+    }
+
+    /** Re-test a union after a succession in one partner (§C11: unions
+     *  are PER-GENERATION). If NPCs line data shows the sovereign no
+     *  longer heads BOTH lines, the union ends by inheritance; if it
+     *  survives, the re-test itself strains it, and strain sustained
+     *  above the threshold dissolves it here — at the succession, as
+     *  the law requires. */
+    public void unionRetest(UUID factionId, long now) {
         UnionRec u = data.unionInvolving(factionId);
         if (u == null) return;
-        double next = UnionMath.strainAfter(u.strain, false, true, sovereignChanged,
-                cfg("unions.strain-constitution-violation", 25), cfg("unions.strain-succession-retest", 10));
         u.lastRetestDay = now;
-        if (next < 0 || next >= cfg("unions.strain-dissolution", 60)) {
-            u.status = "DISSOLVED";
-            SubjectRec link = data.subjectOf(u.junior);
-            if (link != null && "UNION".equals(link.type)) link.status = "ENDED";
-            core.annals("UNION", "The personal union of " + nameOf(u.senior) + " and " + nameOf(u.junior)
-                    + (next < 0 ? " ends by inheritance — the crowns part." : " dissolves under strain — the crowns part."));
-            notifyLeader(u.senior, "Your personal union with " + nameOf(u.junior) + " has ended.");
-            notifyLeader(u.junior, "Your personal union with " + nameOf(u.senior) + " has ended.");
-        } else {
-            u.strain = next;
+        if (!u.sovereignId.isEmpty() && npcs.available()) {
+            String firstSenior = npcs.firstInLine(u.senior);
+            String firstJunior = npcs.firstInLine(u.junior);
+            boolean lostSenior = firstSenior != null && !npcs.unionSurvivesSuccession(u.sovereignId, firstSenior);
+            boolean lostJunior = firstJunior != null && !npcs.unionSurvivesSuccession(u.sovereignId, firstJunior);
+            if (lostSenior || lostJunior) { endUnion(u, "INHERITANCE", now); return; }
         }
+        u.strain = UnionMath.strainAfter(u.strain, false, true, false,
+                cfg("unions.strain-constitution-violation", 25), cfg("unions.strain-succession-retest", 10));
+        if (u.strain >= cfg("unions.strain-dissolution", 60)) u.strainDaysAbove = Math.max(u.strainDaysAbove, 1);
+        if (UnionMath.dissolutionDue(u.strain, u.strainDaysAbove,
+                cfg("unions.strain-dissolution", 60), cfgI("unions.strain-sustained-days", 3)))
+            endUnion(u, "STRAIN", now);
+    }
+
+    // ---- §C11 public union API (the standing relations other systems read) ----
+
+    /** True when a and b are the two partners of one ACTIVE personal union (either order). */
+    public boolean isUnionPartner(UUID a, UUID b) {
+        if (a == null || b == null) return false;
+        UnionRec u = data.unionInvolving(a);
+        return u != null && (u.senior.equals(b) || u.junior.equals(b));
+    }
+
+    /** §C11 union law: mutual defence between partners is AUTOMATIC — a standing relation, not a treaty to sign. */
+    public boolean hasMutualDefense(UUID a, UUID b) { return isUnionPartner(a, b); }
+
+    /** The junior's live war assent expiry day, or -1 when no assent stands. */
+    public long warAssentExpiry(UUID juniorId) { return data.warAssentExpiry(juniorId, today()); }
+
+    /**
+     * §C11 union law: a junior partner's SEPARATE war requires the
+     * sovereign's assent. Crown records the rule and the assent here;
+     * Factions owns war declaration and exposes no veto seam, so
+     * enforcement inside Factions' declare path is a named remainder
+     * (see SPEC §C11 record) — this predicate is the gate any consumer
+     * with a seam reads. The senior partner always acts freely.
+     */
+    public boolean canDeclareWarIndependently(UUID factionId) {
+        UnionRec u = data.unionInvolving(factionId);
+        if (u == null || !u.junior.equals(factionId)) return true;
+        return data.hasLiveWarAssent(factionId, today());
+    }
+
+    /** The senior partner's leader grants the junior assent to wage a separate war (config days). */
+    public String grantWarAssent(UUID senior, UUID junior) {
+        UnionRec u = data.unionInvolving(senior);
+        if (u == null || !u.senior.equals(senior) || !u.junior.equals(junior))
+            return nameOf(junior) + " is not your junior union partner.";
+        long now = today();
+        long expires = now + cfgI("unions.war-assent-days", 7);
+        data.grantWarAssent(junior, now, expires);
+        core.annals("UNION", nameOf(senior) + " grants " + nameOf(junior)
+                + " the sovereign's assent to wage its own war (until day " + expires + ").");
+        notifyLeader(junior, nameOf(senior) + " grants your crown the sovereign's assent: a separate war of yours "
+                + "carries the union's blessing until day " + expires + ".");
+        save();
+        return "Assent granted to " + nameOf(junior) + " until day " + expires + ".";
+    }
+
+    /** §C3 fog read: NPCs espionage narrowing when it reports, else the config default — exactly the 1.0.0 behaviour. */
+    public double enemyFogWidth(UUID viewerFaction, UUID targetFaction) {
+        return ExhaustionMath.effectiveFogWidth(npcs.espionageFogWidth(viewerFaction, targetFaction),
+                cfg("exhaustion.enemy-fog", 15));
     }
 
     public boolean unitedKingdomUnlocked(UnionRec u) {
@@ -1051,7 +1206,16 @@ public final class CrownManager {
             if (live.exists()) java.nio.file.Files.copy(live.toPath(),
                     new File(dir, "crown-backup-unitedkingdom-" + System.currentTimeMillis() + ".yml").toPath());
         } catch (Exception e) { return "Backup failed (" + e.getMessage() + ") — merge aborted, nothing changed."; }
-        if (!factions.mergeFactions(junior, u.senior)) return "The Factions-level merge failed — nothing was changed. See the server log.";
+        // §C11: the junior's charter is ARCHIVED, not destroyed — into
+        // the senior constitution's own archive where the Factions seam
+        // allows; Crown's charter record below stands either way, so
+        // heraldry and history can always find it.
+        boolean charterArchived = factions.archiveJuniorCharter(junior, u.senior);
+        String summary = factions.constitutionSummary(junior);
+        String[] govDoc = summary.isEmpty() ? new String[]{"", ""} : summary.split("/", 2);
+        data.archivedCharters.add(junior + "|" + u.senior + "|" + today() + "|" + govDoc[0] + "|" + (govDoc.length > 1 ? govDoc[1] : ""));
+        if (!factions.mergeFactions(junior, u.senior)) return "The Factions-level merge failed — the realms stand unmerged. See the server log."
+                + (charterArchived ? " (The charter snapshot already rests in the senior's archive; it is inert there.)" : "");
         unitePending.remove(u.senior);
         u.status = "MERGED";
         SubjectRec link = data.subjectOf(junior);
@@ -1066,7 +1230,9 @@ public final class CrownManager {
         data.prestige.remove(junior.toString());
         data.exhaustion.remove(junior.toString());
         core.annals("UNITED_KINGDOM", nameOf(u.senior) + " and " + nameOf(junior) + " become ONE REALM — the United Kingdom of "
-                + nameOf(u.senior) + ". Claims pooled, peoples kept, the junior charter archived with honour.");
+                + nameOf(u.senior) + ". Claims pooled, peoples kept, the junior charter archived with honour"
+                + (charterArchived ? " in the senior constitution's archive." : " in Crown's charter record.")
+                + " The heir's arms quarter both houses (Annals: union " + u.sovereignName + ", day " + today() + ").");
         notifyLeader(u.senior, "The United Kingdom is proclaimed. Two crowns, one realm.");
         save();
         return "The United Kingdom is proclaimed. Your people are now citizens of " + nameOf(u.senior)

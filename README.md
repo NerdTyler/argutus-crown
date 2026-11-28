@@ -37,6 +37,33 @@ ArgutusFactions. Optional unlocks:
   world as it stands (no retroactive occupations or infamy), and
   recognises cores from current holdings + demographics.
 
+## Status (2026-11-27): v1.1.0 — IMPLEMENTED (§C11 runtime wave)
+
+- **Personal unions (§C11) — now a living system, not just a
+  proposal:** the daily cycle FORMS unions from NPCs §28.13
+  succession data — one person first in two factions' active lines
+  (the trigger math is NPCs' UnionMath, cited reflectively, never
+  re-implemented) — on top of the v1.0 diplomacy-proposal path.
+  Union law is enforced Crown-side: no tribute, no liberty ledger,
+  no protection duty, no absorption (one tested invariant in
+  UnionMath); mutual defence is a standing relation
+  (`isUnionPartner` / `hasMutualDefense` public API); a junior's
+  separate war needs the sovereign's assent — granted in the GUI or
+  `/crown unions assent`, recorded in Crown (Factions exposes no
+  war-declaration veto seam — named remainder in SPEC §C11).
+  Strain accrues when the sovereign rules the junior's constitution
+  by decree (Factions amendment ledger), decays slowly, and
+  sustained strain dissolves the union at the next succession;
+  every succession re-tests the union against both lines — a
+  different heir parts the crowns, peacefully or contested by
+  strain. The UNITED KINGDOM now archives the junior's charter into
+  the senior constitution's own archive (Factions seam) with
+  Crown's charter record as the standing copy.
+- **Exhaustion fog narrowing (§C3 consumer):** the war panel asks
+  NPCs' espionage API for a narrowed fog width per pair; until
+  espionage ships in NPCs the config default rules — byte-for-byte
+  the 1.0.0 behaviour, covered by a fallback test.
+
 ## Status (2026-11-27): v1.0.0 — IMPLEMENTED
 
 - **Subjects (§C1):** vassals/tributaries/puppets by leader proposal
@@ -86,5 +113,5 @@ ArgutusFactions. Optional unlocks:
   hub and the `/crown` text command with full parity, tab completion
   and help — plus the `/crown admin` RCON surface.
 
-Both variants (Paper 26.3 `1.0.0`, hybrid 1.21.1 `1.0.0-hybrid1`)
+Both variants (Paper 26.3 `1.1.0`, hybrid 1.21.1 `1.1.0-hybrid1`)
 share one Java tree, like the rest of the stack.

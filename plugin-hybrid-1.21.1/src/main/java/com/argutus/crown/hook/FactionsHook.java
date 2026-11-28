@@ -282,6 +282,118 @@ public final class FactionsHook {
         return move;
     }
 
+    // ------------------------------------------------------------------
+    // §C11 constitution reads (Factions 1.4 constitution wave):
+    // Faction#constitution() -> Constitution#amendments() of Amendment
+    // records (article, text, via, at-millis). Crown reads the JUNIOR
+    // partner's amendment ledger as the union-strain signal: decree-
+    // class amendments are the sovereign ruling the junior by fiat.
+    // ------------------------------------------------------------------
+
+    public record AmendmentInfo(String article, String via, long atMillis) {}
+
+    private Method fConstitution, cAmendments, cArchived, cSnapshot, cGovernment, cDocKind;
+    private Method aArticle, aVia, aAt;
+    private boolean constitutionTried;
+
+    private boolean resolveConstitution(Object faction) {
+        if (constitutionTried) return fConstitution != null;
+        constitutionTried = true;
+        try {
+            Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
+            fConstitution = factionClass.getMethod("constitution");
+            Object probe = fConstitution.invoke(faction);
+            Class<?> constClass = Class.forName("com.argutus.factions.model.Constitution");
+            cAmendments = constClass.getMethod("amendments");
+            cArchived = constClass.getMethod("archived");
+            cSnapshot = constClass.getMethod("snapshot");
+            cGovernment = constClass.getMethod("government");
+            cDocKind = constClass.getMethod("docKind");
+            Object list = probe == null ? null : cAmendments.invoke(probe);
+            if (list instanceof java.util.List<?> l && !l.isEmpty()) {
+                Object a = l.get(0);
+                aArticle = a.getClass().getMethod("article");
+                aVia = a.getClass().getMethod("via");
+                aAt = a.getClass().getMethod("at");
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.info("Factions constitution seam unavailable (" + e.getMessage() + ") - union strain reads no constitution signals.");
+            fConstitution = null;
+            return false;
+        }
+    }
+
+    /** The faction's constitution amendments, oldest first; empty when Factions or the constitution is unavailable. */
+    public List<AmendmentInfo> constitutionAmendments(UUID factionId) {
+        if (!resolve() || factionId == null) return List.of();
+        try {
+            Object faction = byIdMethod.invoke(manager, factionId);
+            if (faction == null || !resolveConstitution(faction)) return List.of();
+            Object constitution = fConstitution.invoke(faction);
+            if (constitution == null) return List.of();
+            Object list = cAmendments.invoke(constitution);
+            if (!(list instanceof java.util.List<?> l)) return List.of();
+            List<AmendmentInfo> out = new ArrayList<>();
+            for (Object a : l) {
+                if (a == null) continue;
+                if (aArticle == null) { // lazy record-accessor resolution on first non-empty ledger
+                    aArticle = a.getClass().getMethod("article");
+                    aVia = a.getClass().getMethod("via");
+                    aAt = a.getClass().getMethod("at");
+                }
+                out.add(new AmendmentInfo(String.valueOf(aArticle.invoke(a)), String.valueOf(aVia.invoke(a)),
+                        ((Number) aAt.invoke(a)).longValue()));
+            }
+            return out;
+        } catch (ReflectiveOperationException e) { return List.of(); }
+    }
+
+    /** "government/docKind" of the faction's live constitution ("" when unavailable) — for Crown's charter record. */
+    public String constitutionSummary(UUID factionId) {
+        if (!resolve() || factionId == null) return "";
+        try {
+            Object faction = byIdMethod.invoke(manager, factionId);
+            if (faction == null || !resolveConstitution(faction)) return "";
+            Object constitution = fConstitution.invoke(faction);
+            if (constitution == null) return "";
+            return String.valueOf(cGovernment.invoke(constitution)) + "/" + String.valueOf(cDocKind.invoke(constitution));
+        } catch (ReflectiveOperationException e) { return ""; }
+    }
+
+    /**
+     * §C11 UNITED KINGDOM charter archive: append a snapshot of the
+     * JUNIOR's constitution to the SENIOR constitution's archived list
+     * (Constitution#archived — the same list Factions itself fills on
+     * government change), then save. Must be called BEFORE
+     * mergeFactions removes the junior record. Returns false when the
+     * seam is unavailable; the caller then keeps Crown's own charter
+     * record as the archive of record.
+     */
+    @SuppressWarnings("unchecked")
+    public boolean archiveJuniorCharter(UUID juniorId, UUID seniorId) {
+        if (!resolve() || juniorId == null || seniorId == null) return false;
+        try {
+            Object junior = byIdMethod.invoke(manager, juniorId);
+            Object senior = byIdMethod.invoke(manager, seniorId);
+            if (junior == null || senior == null || !resolveConstitution(junior)) return false;
+            Object jc = fConstitution.invoke(junior), sc = fConstitution.invoke(senior);
+            if (jc == null || sc == null) return false;
+            Object snapshot = cSnapshot.invoke(jc);
+            if (snapshot == null) return false;
+            if (cArchived.invoke(sc) instanceof java.util.List list) {
+                list.add(snapshot);
+                saveMethod.invoke(manager);
+                logger.info("United Kingdom: junior charter archived into the senior constitution's archive.");
+                return true;
+            }
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("United Kingdom charter archive failed: " + e.getMessage());
+            return false;
+        }
+    }
+
     /**
      * §C11 UNITED KINGDOM: merge the junior faction INTO the senior at the
      * Factions level — claims, members (senior's record wins on overlap),

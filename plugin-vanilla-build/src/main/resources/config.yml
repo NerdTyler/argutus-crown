@@ -1,4 +1,4 @@
-# ArgutusCrown 1.0.0 - the grand-strategy layer for ArgutusFactions.
+# ArgutusCrown 1.1.0 - the grand-strategy layer for ArgutusFactions.
 # Every number from SPEC.md (§C0-C11) lives here. §C0 LAW: everything must
 # happen TO the player or PAY the player - the Director carries all upkeep.
 timezone: "America/Detroit"
@@ -92,11 +92,16 @@ missions:
   enabled: true                  # §C6: short, optional, reward-only trees
 
 unions:
+  formation-enabled: true        # §C11: the daily cycle forms unions from NPCs succession data (one person first in two lines)
   generation-days: 30            # §C11: a union held this long (with legitimacy) unlocks the United Kingdom
   legitimacy-floor: 60           # required in BOTH partners
-  strain-dissolution: 60         # sustained strain at/above this dissolves the union at the next re-test
-  strain-constitution-violation: 25
+  strain-dissolution: 60         # strain at/above this, SUSTAINED, dissolves the union at the next succession re-test
+  strain-sustained-days: 3       # consecutive days at/above the line before dissolution can land
+  strain-contested: 40           # a parting at/above this strain is recorded as contested, not peaceful
+  strain-decay-per-day: 1        # time heals, slowly
+  strain-constitution-violation: 25  # per decree-class amendment imposed on the junior's constitution
   strain-succession-retest: 10
+  war-assent-days: 7             # §C11: the sovereign's assent lets the junior wage a separate war this long
 
 map:
   refresh-minutes: 10            # BlueMap refresh cadence for the data layers (Faith, Claims & Cores exact-public; Est. Unrest, Est. Exhaustion estimated)

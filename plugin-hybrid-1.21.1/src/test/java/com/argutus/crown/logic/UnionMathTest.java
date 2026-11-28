@@ -28,6 +28,47 @@ class UnionMathTest {
         assertEquals(0.0, UnionMath.strainAfter(0, false, false, false, -15, -5), 0.001); // negative weights can't go below 0
     }
 
+    // ---- 1.1.0 runtime rules ----
+
+    @Test void unionSubjectsAreExemptFromStandardObligations() {
+        // HARD INVARIANT (§C11): no tribute schedule, no liberty desire,
+        // no protection duty, no integration for union partners — ever.
+        assertTrue(UnionMath.exemptFromSubjectObligations("UNION"));
+        assertFalse(UnionMath.exemptFromSubjectObligations("VASSAL"));
+        assertFalse(UnionMath.exemptFromSubjectObligations("TRIBUTARY"));
+        assertFalse(UnionMath.exemptFromSubjectObligations("PUPPET"));
+        assertFalse(UnionMath.exemptFromSubjectObligations(null));
+        assertFalse(UnionMath.exemptFromSubjectObligations("union")); // exact type token only
+    }
+
+    @Test void onlyDecreeAmendmentsStrainTheUnion() {
+        // The sovereign ruling the junior by fiat strains the union;
+        // the junior amending its own charter by its own rules does not.
+        assertTrue(UnionMath.isDecreeVia("CROWN_DECREE"));
+        assertTrue(UnionMath.isDecreeVia("LEADER_DECREE"));
+        assertFalse(UnionMath.isDecreeVia("SUPERMAJORITY_DELAY"));
+        assertFalse(UnionMath.isDecreeVia("ASSEMBLY_SUPERMAJORITY"));
+        assertFalse(UnionMath.isDecreeVia("COUNCIL_SCORE"));
+        assertFalse(UnionMath.isDecreeVia("TENET_BOUND"));
+        assertFalse(UnionMath.isDecreeVia("CUSTOM"));
+        assertFalse(UnionMath.isDecreeVia(null));
+    }
+
+    @Test void dissolutionNeedsSustainedStrain() {
+        assertTrue(UnionMath.dissolutionDue(60, 3, 60, 3));   // at the line, sustained
+        assertTrue(UnionMath.dissolutionDue(90, 10, 60, 3));
+        assertFalse(UnionMath.dissolutionDue(60, 2, 60, 3));  // one bad stretch is not enough
+        assertFalse(UnionMath.dissolutionDue(59.9, 30, 60, 3)); // below the line never dissolves
+        assertFalse(UnionMath.dissolutionDue(100, 0, 60, 3));
+    }
+
+    @Test void contestedPartingLine() {
+        assertTrue(UnionMath.contested(40, 40));
+        assertTrue(UnionMath.contested(85, 40));
+        assertFalse(UnionMath.contested(39.9, 40));
+        assertFalse(UnionMath.contested(0, 40));
+    }
+
     @Test void sovereignChangedEndsTheUnion() {
         // The -1 sentinel: the union ends by inheritance, it does not strain.
         assertEquals(-1.0, UnionMath.strainAfter(10, false, false, true, 15, 5), 0.001);

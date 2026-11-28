@@ -13,7 +13,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.UUID;
 
 /**
- * ArgutusCrown 1.0.0 — the grand-strategy addon for ArgutusFactions
+ * ArgutusCrown 1.1.0 — the grand-strategy addon for ArgutusFactions
  * (SPEC.md §C0–§C11, "the Paradox pack"). Separate jar, softdepends on
  * ArgutusFactions / ArgutusCore / ArgutusNpcs / ArgutusFaith / Vault /
  * BlueMap and degrades gracefully: no Factions -> data-only shell; no
@@ -28,7 +28,8 @@ import java.util.UUID;
  * deliberately stay String/UUID/double/int):
  *   legitimacyOf, legitimacyBand, exhaustionOf, prestigeOf,
  *   recordPrestige, overlordOf, subjectCount, claimCount, isCore,
- *   occupationSettling, occupationTaxFactor.
+ *   occupationSettling, occupationTaxFactor, and (§C11, 1.1.0)
+ *   isUnionPartner, hasMutualDefense, canDeclareWarIndependently.
  * There is deliberately NO legitimacy grant API: legitimacy is derived
  * from Crown's event ledger and nothing else (§C4 invariant).
  */
@@ -93,6 +94,15 @@ public final class ArgutusCrown extends JavaPlugin {
     }
 
     public boolean isCore(UUID factionId, String claimKey) { return manager.isCore(factionId, claimKey); }
+
+    /** §C11: true when the two factions are partners in one ACTIVE personal union (either order). */
+    public boolean isUnionPartner(UUID a, UUID b) { return manager.isUnionPartner(a, b); }
+
+    /** §C11 union law: mutual defence between union partners is automatic — a standing relation. */
+    public boolean hasMutualDefense(UUID a, UUID b) { return manager.hasMutualDefense(a, b); }
+
+    /** §C11 union law: a junior partner's separate war requires the sovereign's assent (recorded in Crown). */
+    public boolean canDeclareWarIndependently(UUID factionId) { return manager.canDeclareWarIndependently(factionId); }
 
     /** Settling % of an occupied claim, or -1 when the claim is not under occupation. */
     public double occupationSettling(String claimKey) {

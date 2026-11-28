@@ -58,6 +58,8 @@ public final class CrownData {
     public final List<String> warsEnded = new ArrayList<>();
     public final List<String> warWatch = new ArrayList<>();
     public final List<String> claimantPool = new ArrayList<>();   // "factionUuid|playerUuid|FORMER_LEADER|dayAdded"
+    public final List<String> warAssents = new ArrayList<>();     // §C11: "juniorUuid|grantedDay|expiresDay" — the sovereign's assent to a junior's separate war
+    public final List<String> archivedCharters = new ArrayList<>(); // §C11: "juniorUuid|seniorUuid|day|government|docKind" — United Kingdom charter record
 
     public String lastDailyDate = "";
     public boolean catchUpDone;
@@ -101,6 +103,39 @@ public final class CrownData {
         for (UnionRec u : unions)
             if ("ACTIVE".equals(u.status) && (u.senior.equals(factionId) || u.junior.equals(factionId))) return u;
         return null;
+    }
+
+    // ---- §C11 war assent (the union war rule, as data) ----
+
+    /** Record the sovereign's assent for the junior partner to wage a separate war; valid through expiresDay inclusive. */
+    public void grantWarAssent(UUID juniorId, long grantedDay, long expiresDay) {
+        warAssents.removeIf(l -> l.startsWith(juniorId + "|"));
+        warAssents.add(juniorId + "|" + grantedDay + "|" + expiresDay);
+    }
+
+    public boolean hasLiveWarAssent(UUID juniorId, long today) {
+        String prefix = juniorId + "|";
+        for (String line : warAssents) {
+            if (!line.startsWith(prefix)) continue;
+            String[] p = line.split("\\|", 3);
+            if (p.length < 3) continue;
+            try { if (today <= Long.parseLong(p[2])) return true; }
+            catch (NumberFormatException ignored) {}
+        }
+        return false;
+    }
+
+    /** Expiry day of the junior's live assent, or -1 when none stands. */
+    public long warAssentExpiry(UUID juniorId, long today) {
+        String prefix = juniorId + "|";
+        for (String line : warAssents) {
+            if (!line.startsWith(prefix)) continue;
+            String[] p = line.split("\\|", 3);
+            if (p.length < 3) continue;
+            try { long exp = Long.parseLong(p[2]); if (today <= exp) return exp; }
+            catch (NumberFormatException ignored) {}
+        }
+        return -1;
     }
 
     // ---- legitimacy ledger (the ONLY way legitimacy ever moves - §C4) ----
@@ -189,6 +224,8 @@ public final class CrownData {
         m.put("missions", new ArrayList<>(missions));
         m.put("monuments", new ArrayList<>(monuments));
         m.put("claimantPool", new ArrayList<>(claimantPool));
+        m.put("warAssents", new ArrayList<>(warAssents));
+        m.put("archivedCharters", new ArrayList<>(archivedCharters));
         m.put("warsEnded", new ArrayList<>(warsEnded));
         m.put("warWatch", new ArrayList<>(warWatch));
         m.put("lastDailyDate", lastDailyDate);
@@ -231,6 +268,8 @@ public final class CrownData {
         strList(m.get("warsEnded"), d.warsEnded);
         strList(m.get("warWatch"), d.warWatch);
         strList(m.get("claimantPool"), d.claimantPool);
+        strList(m.get("warAssents"), d.warAssents);
+        strList(m.get("archivedCharters"), d.archivedCharters);
         if (m.get("weeklyMarks") instanceof Map<?, ?> map) for (var e : map.entrySet())
             if (e.getValue() instanceof Number n) d.weeklyMarks.put(String.valueOf(e.getKey()), n.longValue());
         d.lastDailyDate = m.get("lastDailyDate") == null ? "" : String.valueOf(m.get("lastDailyDate"));

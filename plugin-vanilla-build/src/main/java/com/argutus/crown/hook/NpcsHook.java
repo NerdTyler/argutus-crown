@@ -24,6 +24,13 @@ public final class NpcsHook {
     private Object manager;
     private Method recordsMethod;
     private Method rKind, rOwnerType, rOwnerId, rState;
+    // §C11 / §C3 (1.1.0): succession lines, the cited NPCs UnionMath
+    // statics, and the espionage fog contract — all resolved lazily and
+    // independently, so an older NPCs build degrades each seam alone.
+    private boolean dynastyTried, espionageTried, unionMathTried;
+    private Method dynastyLineMethod, espionageMethod;
+    private Method umTrigger, umJunior, umSurvives;
+    private Method rId, rName;
 
     public NpcsHook(Logger logger) { this.logger = logger; }
 
@@ -102,5 +109,144 @@ public final class NpcsHook {
 
     public int citizensOf(UUID factionId) {
         return citizensPerFaction().getOrDefault(factionId, 0);
+    }
+
+    // ------------------------------------------------------------------
+    // §C11 succession lines (NPCs §28.13 data model, shipped in NPCs
+    // v1.1): NpcManager#dynastyLine(String factionId) returns the
+    // faction's ACTIVE line of succession as person/record ids, first
+    // in line at index 0 — recomputed live under the current
+    // government. Crown reads it; Crown never writes NPCs data.
+    // ------------------------------------------------------------------
+
+    /** The faction's active succession line (person ids, first at index 0); empty when NPCs or the line is unavailable. */
+    public java.util.List<String> successionLine(UUID factionId) {
+        if (!resolve() || factionId == null) return java.util.List.of();
+        if (!dynastyTried) {
+            dynastyTried = true;
+            try { dynastyLineMethod = manager.getClass().getMethod("dynastyLine", String.class); }
+            catch (NoSuchMethodException e) {
+                logger.info("ArgutusNpcs exposes no dynastyLine(String) - personal-union formation from succession data is dormant.");
+            }
+        }
+        if (dynastyLineMethod == null) return java.util.List.of();
+        try {
+            Object out = dynastyLineMethod.invoke(manager, factionId.toString());
+            if (out instanceof java.util.List<?> list) {
+                java.util.List<String> ids = new java.util.ArrayList<>();
+                for (Object o : list) if (o != null) ids.add(String.valueOf(o));
+                return ids;
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return java.util.List.of();
+    }
+
+    /** The person standing FIRST in the faction's active line, or null when no line data exists. */
+    public String firstInLine(UUID factionId) {
+        var line = successionLine(factionId);
+        return line.isEmpty() ? null : line.get(0);
+    }
+
+    /** Display name of a person/record id (the sovereign's name for union records); "" when unknown. */
+    public String personName(String personId) {
+        if (!resolve() || personId == null || personId.isEmpty()) return "";
+        try {
+            Object all = recordsMethod.invoke(manager);
+            if (!(all instanceof Collection<?> col)) return "";
+            for (Object rec : col) {
+                if (rec == null) continue;
+                if (rId == null) {
+                    rId = rec.getClass().getMethod("id");
+                    try { rName = rec.getClass().getMethod("name"); } catch (NoSuchMethodException ignored) { rName = null; }
+                }
+                if (personId.equals(String.valueOf(rId.invoke(rec))))
+                    return rName == null ? "" : String.valueOf(rName.invoke(rec));
+            }
+        } catch (ReflectiveOperationException ignored) {}
+        return "";
+    }
+
+    // ------------------------------------------------------------------
+    // The union TRIGGER math is NPCs' (NPCs SPEC §28.13, logic/
+    // UnionMath.java) — Crown CITES it reflectively and never
+    // re-implements it. If the class cannot be loaded (an NPCs build
+    // without it), the documented fallback is the published rule
+    // itself: same person first in both lines; fewer claims is
+    // junior, ties to the later line; survival = the head still heads
+    // the line. The fallback exists only so a missing class degrades
+    // instead of crashing — the evaluated rule is identical.
+    // ------------------------------------------------------------------
+
+    private boolean resolveUnionMath() {
+        if (unionMathTried) return umTrigger != null;
+        unionMathTried = true;
+        try {
+            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusNpcs");
+            if (plugin == null) return false;
+            Class<?> um = Class.forName("com.argutus.npcs.logic.UnionMath", true, plugin.getClass().getClassLoader());
+            umTrigger = um.getMethod("unionTrigger", String.class, String.class);
+            umJunior = um.getMethod("juniorPartner", String.class, int.class, String.class, int.class);
+            umSurvives = um.getMethod("unionSurvivesSuccession", String.class, String.class);
+            logger.info("NPCs UnionMath hooked - Crown cites the shipped trigger math for personal unions.");
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.info("NPCs UnionMath not loadable (" + e.getMessage() + ") - union trigger falls back to the published §28.13 rule.");
+            umTrigger = null;
+            return false;
+        }
+    }
+
+    /** NPCs UnionMath.unionTrigger: the same person heads both active lines. */
+    public boolean unionTrigger(String firstOfLineA, String firstOfLineB) {
+        if (resolveUnionMath()) {
+            try { return Boolean.TRUE.equals(umTrigger.invoke(null, firstOfLineA, firstOfLineB)); }
+            catch (ReflectiveOperationException ignored) {}
+        }
+        return firstOfLineA != null && firstOfLineA.equals(firstOfLineB);
+    }
+
+    /** NPCs UnionMath.juniorPartner: fewer claims is junior; ties break to the later-succeeding line (B). Returns the junior's faction id string. */
+    public String juniorPartner(UUID a, int claimsA, UUID b, int claimsB) {
+        if (resolveUnionMath()) {
+            try {
+                Object out = umJunior.invoke(null, a.toString(), claimsA, b.toString(), claimsB);
+                if (out != null) return String.valueOf(out);
+            } catch (ReflectiveOperationException ignored) {}
+        }
+        if (claimsA == claimsB) return b.toString();
+        return claimsA < claimsB ? a.toString() : b.toString();
+    }
+
+    /** NPCs UnionMath.unionSurvivesSuccession: the union head still heads this line after a succession. */
+    public boolean unionSurvivesSuccession(String unionHeadId, String newFirstOfLine) {
+        if (resolveUnionMath()) {
+            try { return Boolean.TRUE.equals(umSurvives.invoke(null, unionHeadId, newFirstOfLine)); }
+            catch (ReflectiveOperationException ignored) {}
+        }
+        return unionHeadId != null && unionHeadId.equals(newFirstOfLine);
+    }
+
+    // ------------------------------------------------------------------
+    // §C3 espionage fog contract: NPCs will expose on its manager a
+    // public espionageFogWidth(UUID viewer, UUID target) returning a
+    // double — the narrowed fog width for that pair, negative = no
+    // data. Espionage lands in a later NPCs wave; until the method
+    // exists this returns -1 and Crown uses the config default,
+    // behaving exactly as 1.0.0.
+    // ------------------------------------------------------------------
+
+    /** Narrowed enemy-exhaustion fog width from NPCs espionage, or a negative value when no data exists. */
+    public double espionageFogWidth(UUID viewerFaction, UUID targetFaction) {
+        if (!resolve() || viewerFaction == null || targetFaction == null) return -1;
+        if (!espionageTried) {
+            espionageTried = true;
+            try { espionageMethod = manager.getClass().getMethod("espionageFogWidth", UUID.class, UUID.class); }
+            catch (NoSuchMethodException e) { espionageMethod = null; } // espionage not shipped yet: config fog rules
+        }
+        if (espionageMethod == null) return -1;
+        try {
+            Object out = espionageMethod.invoke(manager, viewerFaction, targetFaction);
+            return out instanceof Number n ? n.doubleValue() : -1;
+        } catch (ReflectiveOperationException e) { return -1; }
     }
 }
