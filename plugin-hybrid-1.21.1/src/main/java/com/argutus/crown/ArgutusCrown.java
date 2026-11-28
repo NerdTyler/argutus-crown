@@ -6,6 +6,7 @@ import com.argutus.crown.hook.CoreHook;
 import com.argutus.crown.hook.FactionsHook;
 import com.argutus.crown.hook.FaithHook;
 import com.argutus.crown.hook.NpcsHook;
+import com.argutus.crown.hook.SiblingHooks;
 import com.argutus.crown.logic.OccupationMath;
 import com.argutus.crown.model.SubjectRec;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -44,12 +45,14 @@ public final class ArgutusCrown extends JavaPlugin {
         FaithHook faith = new FaithHook(getLogger());
         CoreHook core = new CoreHook(getLogger());
         var blueMap = new com.argutus.crown.hook.BlueMapHook(getLogger());
+        SiblingHooks siblings = new SiblingHooks(getLogger());
         boolean fOk = factions.available();
-        manager = new CrownManager(this, factions, npcs, faith, core, blueMap);
+        manager = new CrownManager(this, factions, npcs, faith, core, blueMap, siblings);
         manager.enable();
         manager.startScheduler();
         CrownHub hub = new CrownHub(manager);
         getServer().getPluginManager().registerEvents(hub, this);
+        getServer().getPluginManager().registerEvents(new CharterListener(manager), this);
         CrownCommand cmd = new CrownCommand(hub, manager);
         if (getCommand("crown") != null) {
             getCommand("crown").setExecutor(cmd);
@@ -103,6 +106,47 @@ public final class ArgutusCrown extends JavaPlugin {
 
     /** §C11 union law: a junior partner's separate war requires the sovereign's assent (recorded in Crown). */
     public boolean canDeclareWarIndependently(UUID factionId) { return manager.canDeclareWarIndependently(factionId); }
+
+    // -------------------------------------- Phase 10 seam APIs (1.2.0)
+    // The legitimacy append: the canonical name is recordLegitimacyEvent
+    // (UUID, String, String) — the exact signature Artifacts' and
+    // Factions' CrownHooks probe on this class. It appends a PRICED
+    // ledger EVENT through Crown's own ledger path (§C4: legitimacy is
+    // derived from the ledger and nothing else — this is an event
+    // door, not a score door; unknown classes are refused).
+
+    public boolean recordLegitimacyEvent(UUID factionId, String eventClass, String context) {
+        return manager.recordLegitimacyEvent(factionId, eventClass, context);
+    }
+
+    /** Delegating alias (Artifacts probes this name too). */
+    public boolean appendLegitimacyEvent(UUID factionId, String eventClass, String context) {
+        return manager.recordLegitimacyEvent(factionId, eventClass, context);
+    }
+
+    /** Delegating alias (Artifacts probes this name too). */
+    public boolean recordCrownEvent(UUID factionId, String eventClass, String context) {
+        return manager.recordLegitimacyEvent(factionId, eventClass, context);
+    }
+
+    /** Companies §18.8: consume one structured CROWN_EVENT line into the legitimacy ledger. */
+    public boolean consumeCrownEventLine(String line) { return manager.consumeCrownEventLine(line); }
+
+    /** Companies §18.8, direct form: a sovereign default as a priced ledger event. */
+    public boolean recordSovereignDefault(UUID factionId, String detail) {
+        return manager.recordSovereignDefault(factionId, detail);
+    }
+
+    /** §C12: the Frontier Bounty Fund balance (fee-fed only — R17). */
+    public double frontierBountyFund() { return manager.data().bountyFund; }
+
+    /** §C12: active charters currently riding (all holders). */
+    public int activeCharterCount() {
+        int n = 0;
+        for (var c : manager.data().charters)
+            if ("ACTIVE".equals(c.state) && CrownManager.today() <= c.expiryDay) n++;
+        return n;
+    }
 
     /** Settling % of an occupied claim, or -1 when the claim is not under occupation. */
     public double occupationSettling(String claimKey) {

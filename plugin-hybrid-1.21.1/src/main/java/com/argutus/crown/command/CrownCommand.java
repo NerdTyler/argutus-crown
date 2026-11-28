@@ -209,6 +209,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                     p.sendMessage("§e[Crown] " + manager.grantWarAssent(f.id(), u.junior));
                 } else hub.openUnions(p);
             }
+            case "charters" -> charters(p, f, args);
             case "unite" -> {
                 if (!requireLeader(p, f)) return true;
                 if (args.length > 1 && args[1].equalsIgnoreCase("confirm"))
@@ -224,6 +225,121 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
             default -> help(p);
         }
         return true;
+    }
+
+    // ------------------------------------------------------------ §C12 charters (full text parity with the hub page)
+
+    private void charters(Player p, FactionsHook.FactionInfo f, String[] args) {
+        var engine = manager.charters();
+        var d = manager.data();
+        if (args.length < 2) { hub.openCharters(p); return; }
+        String sub = args[1].toLowerCase();
+        switch (sub) {
+            case "list" -> {
+                boolean any = false;
+                for (var c : d.charters) {
+                    if (!engine.holderSide(p, c) && !"ACTIVE".equals(c.state)) continue;
+                    if (!engine.holderSide(p, c)) continue;
+                    any = true;
+                    p.sendMessage("§6[Crown] §f" + c.id + " §7" + c.clazz + " · " + c.world + " " + c.centerCx + "," + c.centerCz
+                            + " r" + c.radius + " · " + c.state + " · until day " + c.expiryDay
+                            + " · " + d.discoveriesOf(c.id).size() + " discoveries");
+                }
+                if (!any) p.sendMessage("§7[Crown] You hold no charters. /crown charters issue <personal|standard|grand> [here|x,z]");
+                p.sendMessage("§7 Frontier Bounty Fund: §f" + (int) d.bountyFund + " §7(fee-fed only — an empty fund pays nothing)");
+            }
+            case "info" -> {
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown charters info <id>"); return; }
+                var c = d.charterById(args[2]);
+                if (c == null) { p.sendMessage("§c[Crown] No such charter."); return; }
+                p.sendMessage("§6[Crown] Charter §f" + c.id + " §7— " + c.clazz + ", held by " + engine.holderDisplay(c));
+                p.sendMessage("§7 Region: §f" + c.world + " centre chunk " + c.centerCx + "," + c.centerCz + ", radius " + c.radius
+                        + " §7· State: §f" + c.state + " §7· Days: §f" + c.issuedDay + " → " + c.expiryDay);
+                p.sendMessage("§7 Discoveries: §f" + d.discoveriesOf(c.id).size()
+                        + " §7· Prospects: §f" + d.prospects.stream().filter(l -> l.startsWith(c.id + "|")).count());
+                if (engine.holderSide(p, c))
+                    for (var disc : d.discoveriesOf(c.id))
+                        p.sendMessage("§7  " + disc.id + " " + disc.typeId + " at " + disc.ax + "," + disc.ay + "," + disc.az
+                                + (disc.major ? " (MAJOR)" : " (minor)") + ", day " + disc.day
+                                + ", guests " + disc.guests.size() + (disc.pacified ? ", PACIFIED" : ""));
+                else p.sendMessage("§7 Discovery locations are private to the holder (§C12.6).");
+            }
+            case "issue" -> {
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown charters issue <personal|standard|grand|company <id>> [here|chunkX,chunkZ]"); return; }
+                String kind = args[2].toLowerCase();
+                int restFrom = 3;
+                String companyId = "";
+                if (kind.equals("company")) {
+                    if (args.length < 4) { p.sendMessage("§7[Crown] Usage: /crown charters issue company <company id> [here|chunkX,chunkZ]"); return; }
+                    companyId = args[3];
+                    restFrom = 4;
+                }
+                int cx = p.getLocation().getBlockX() >> 4, cz = p.getLocation().getBlockZ() >> 4;
+                if (args.length > restFrom && !args[restFrom].equalsIgnoreCase("here")) {
+                    String[] parts = args[restFrom].split(",");
+                    try { cx = Integer.parseInt(parts[0]); cz = Integer.parseInt(parts[1]); }
+                    catch (Exception e) { p.sendMessage("§7[Crown] Centre reads as chunkX,chunkZ (or 'here')."); return; }
+                }
+                String world = p.getWorld().getName();
+                String result = switch (kind) {
+                    case "personal" -> engine.issuePersonal(p, world, cx, cz);
+                    case "standard", "grand" -> {
+                        if (f == null) yield "You are not in a faction.";
+                        yield engine.issueFaction(p, kind.toUpperCase(), world, cx, cz);
+                    }
+                    case "company" -> engine.issueCompany(p, companyId, world, cx, cz);
+                    default -> "Classes: personal, standard, grand — or company <id> under license.";
+                };
+                p.sendMessage("§e[Crown] " + result);
+            }
+            case "renew" -> {
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown charters renew <id>"); return; }
+                p.sendMessage("§e[Crown] " + engine.renew(p, args[2]));
+            }
+            case "sell" -> {
+                if (args.length < 5) { p.sendMessage("§7[Crown] Usage: /crown charters sell <id> <player|faction> <price>"); return; }
+                double price;
+                try { price = Double.parseDouble(args[4]); } catch (NumberFormatException e) { p.sendMessage("§c[Crown] Price must be a number."); return; }
+                Player buyer = org.bukkit.Bukkit.getPlayerExact(args[3]);
+                if (buyer != null) { p.sendMessage("§e[Crown] " + engine.sellToPlayer(p, args[2], buyer, price)); return; }
+                var bf = resolveFaction(args[3]);
+                if (bf == null) { p.sendMessage("§c[Crown] No such player or faction."); return; }
+                p.sendMessage("§e[Crown] " + engine.sellToFaction(p, args[2], bf.id(), price));
+            }
+            case "discoveries" -> {
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown charters discoveries <id>"); return; }
+                var c = d.charterById(args[2]);
+                if (c == null) { p.sendMessage("§c[Crown] No such charter."); return; }
+                if (!engine.holderSide(p, c)) { p.sendMessage("§7[Crown] Discovery locations are private to the holder (§C12.6)."); return; }
+                var list = d.discoveriesOf(c.id);
+                if (list.isEmpty()) p.sendMessage("§7[Crown] Charter " + c.id + " has found nothing yet. Walk it.");
+                for (var disc : list)
+                    p.sendMessage("§e[Crown] §f" + disc.id + " §7" + disc.typeId + " at " + disc.world + " " + disc.ax + "," + disc.ay + "," + disc.az
+                            + " (" + (disc.major ? "MAJOR" : "minor") + ", day " + disc.day + ", by "
+                            + org.bukkit.Bukkit.getOfflinePlayer(disc.discoverer).getName() + ")"
+                            + (disc.pacified ? " · PACIFIED" : "") + " · guests: " + disc.guests.size());
+                for (String pr : d.prospects) if (pr.startsWith(c.id + "|")) {
+                    String[] parts = pr.split("\\|", 4);
+                    if (parts.length == 4) p.sendMessage("§7[Crown] Prospect: §f" + parts[2] + " §7near " + parts[3] + " (day " + parts[1] + ", approximate)");
+                }
+            }
+            case "guest", "unguest" -> {
+                if (args.length < 4) { p.sendMessage("§7[Crown] Usage: /crown charters " + sub + " <discovery id> <player>"); return; }
+                Player guest = org.bukkit.Bukkit.getPlayerExact(args[3]);
+                if (guest == null) { p.sendMessage("§c[Crown] That player is not online."); return; }
+                p.sendMessage("§e[Crown] " + (sub.equals("guest")
+                        ? engine.addGuest(p, args[2], guest) : engine.removeGuest(p, args[2], guest)));
+            }
+            case "release" -> {
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown charters release <discovery id> — release first refusal (compensation if a third party holds the ground)"); return; }
+                p.sendMessage("§e[Crown] " + engine.releaseRefusal(p, args[2]));
+            }
+            case "buyclaim" -> {
+                if (args.length < 3) { p.sendMessage("§7[Crown] Usage: /crown charters buyclaim <discovery id> — buy a third party's claim over your find at its paid cost"); return; }
+                p.sendMessage("§e[Crown] " + engine.buyClaim(p, args[2]));
+            }
+            default -> p.sendMessage("§7[Crown] charters: list | info <id> | issue <class> [here|x,z] | renew <id> | sell <id> <buyer> <price> | discoveries <id> | guest <discovery> <player> | unguest <discovery> <player> | release <discovery> | buyclaim <discovery>");
+        }
     }
 
     private void status(Player p, FactionsHook.FactionInfo target) {
@@ -250,6 +366,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
         p.sendMessage("§e/crown release|integrate|reassert <subject> §7— the overlord's hand");
         p.sendMessage("§e/crown claims §7· §e/crown fabricate <faction> <world:x:z> §7· §e/crown renounce <id> §7· §e/crown chip <faction>");
         p.sendMessage("§e/crown war §7· §e/crown missions §7· §e/crown occupation §7· §e/crown coalition [join <id>] §7· §e/crown unions [list|info [faction]|assent] §7· §e/crown unite [confirm] §7· §e/crown fund <pretender>");
+        p.sendMessage("§e/crown charters §7[list|info <id>|issue <personal|standard|grand|company <id>> [here|x,z]|renew <id>|sell <id> <buyer> <price>|discoveries <id>|guest <discovery> <player>|release <discovery>|buyclaim <discovery>] §7— the frontier");
         p.sendMessage("§7Nothing here is upkeep. The world moves at the daily cycle; you make the decisions.");
     }
 
@@ -261,7 +378,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
             return true;
         }
         if (args.length < 2) {
-            sender.sendMessage("§7[Crown] admin: status | daily | subject <sub> <overlord> <type> | endsubject <faction> | event <faction> <delta> <detail> | infamy <faction> <value> | map");
+            sender.sendMessage("§7[Crown] admin: status | daily | subject <sub> <overlord> <type> | endsubject <faction> | event <faction> <delta> <detail> | infamy <faction> <value> | map | charters | charter void <id>");
             return true;
         }
         switch (args[1].toLowerCase()) {
@@ -285,6 +402,24 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                 }
             }
             case "daily" -> { manager.runDaily(); sender.sendMessage("§a[Crown] Daily cycle run."); }
+            case "charters" -> {
+                var d = manager.data();
+                sender.sendMessage("§6[Crown] Frontier Bounty Fund: " + (int) d.bountyFund
+                        + " · charters=" + d.charters.size() + " · discoveries=" + d.discoveries.size()
+                        + " · prospects=" + d.prospects.size());
+                for (var c : d.charters)
+                    sender.sendMessage("§7 " + c.id + " " + c.clazz + " held by " + manager.charters().holderDisplay(c)
+                            + " — " + c.world + " " + c.centerCx + "," + c.centerCz + " r" + c.radius
+                            + ", " + c.state + ", expires day " + c.expiryDay
+                            + ", discoveries " + d.discoveriesOf(c.id).size());
+            }
+            case "charter" -> {
+                if (args.length < 4 || !args[2].equalsIgnoreCase("void")) {
+                    sender.sendMessage("§7Usage: /crown admin charter void <id>");
+                    return true;
+                }
+                sender.sendMessage("§e[Crown] " + manager.charters().voidCharter(args[3]));
+            }
             case "map" -> { manager.refreshMapModes(); sender.sendMessage("§a[Crown] Map layers refreshed (political territory included)."); }
             case "subject" -> {
                 if (args.length < 5) { sender.sendMessage("§7Usage: /crown admin subject <subject> <overlord> <VASSAL|TRIBUTARY|PUPPET>"); return true; }
@@ -317,7 +452,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("§a[Crown] Infamy of " + target.name() + " set to " + args[3] + ".");
                 } catch (NumberFormatException e) { sender.sendMessage("§c[Crown] Value must be a number."); }
             }
-            default -> sender.sendMessage("§7[Crown] admin: status | daily | subject | endsubject | event | infamy | map");
+            default -> sender.sendMessage("§7[Crown] admin: status | daily | subject | endsubject | event | infamy | map | charters | charter void <id>");
         }
         return true;
     }
@@ -326,7 +461,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBS = List.of("help", "status", "diplomacy", "subjects", "propose", "proposals",
             "accept", "decline", "release", "integrate", "reassert", "claims", "fabricate", "renounce", "chip",
-            "war", "missions", "occupation", "coalition", "unions", "unite", "fund", "admin");
+            "war", "missions", "occupation", "coalition", "unions", "unite", "fund", "charters", "admin");
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
@@ -359,9 +494,51 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                 case "coalition" -> { if ("join".startsWith(args[1].toLowerCase())) out.add("join"); }
                 case "unions" -> { for (String k : List.of("list", "info", "assent")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
                 case "unite" -> { if ("confirm".startsWith(args[1].toLowerCase())) out.add("confirm"); }
-                case "admin" -> { for (String k : List.of("status", "daily", "subject", "endsubject", "event", "infamy", "map")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
+                case "charters" -> { for (String k : List.of("list", "info", "issue", "renew", "sell", "discoveries", "guest", "unguest", "release", "buyclaim")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
+                case "admin" -> { for (String k : List.of("status", "daily", "subject", "endsubject", "event", "infamy", "map", "charters", "charter")) if (k.startsWith(args[1].toLowerCase())) out.add(k); }
                 default -> {}
             }
+            return out;
+        }
+        if (sub.equals("charters") && sender instanceof Player p) {
+            var d = manager.data();
+            if (args.length == 3) {
+                switch (args[1].toLowerCase()) {
+                    case "issue" -> { for (String k : List.of("personal", "standard", "grand", "company")) if (k.startsWith(args[2].toLowerCase())) out.add(k); }
+                    case "info", "renew", "discoveries", "sell" -> {
+                        for (var c : d.charters) if (manager.charters().holderSide(p, c) && c.id.toLowerCase().startsWith(args[2].toLowerCase())) out.add(c.id);
+                    }
+                    case "guest", "unguest", "release", "buyclaim" -> {
+                        for (var disc : d.discoveries) {
+                            var c = d.charterById(disc.charterId);
+                            if (c != null && manager.charters().holderSide(p, c) && disc.id.toLowerCase().startsWith(args[2].toLowerCase())) out.add(disc.id);
+                        }
+                    }
+                    default -> {}
+                }
+                return out;
+            }
+            if (args.length == 4) {
+                switch (args[1].toLowerCase()) {
+                    case "sell" -> {
+                        for (Player online : org.bukkit.Bukkit.getOnlinePlayers()) if (online.getName().toLowerCase().startsWith(args[3].toLowerCase())) out.add(online.getName());
+                        for (var fac : manager.factions().allFactions()) if (fac.name().toLowerCase().startsWith(args[3].toLowerCase())) out.add(fac.name());
+                    }
+                    case "guest", "unguest" -> {
+                        for (Player online : org.bukkit.Bukkit.getOnlinePlayers()) if (online.getName().toLowerCase().startsWith(args[3].toLowerCase())) out.add(online.getName());
+                    }
+                    case "issue" -> { if ("here".startsWith(args[3].toLowerCase())) out.add("here"); }
+                    default -> {}
+                }
+                return out;
+            }
+        }
+        if (args.length == 3 && sub.equals("admin") && args[1].equalsIgnoreCase("charter")) {
+            if ("void".startsWith(args[2].toLowerCase())) out.add("void");
+            return out;
+        }
+        if (args.length == 4 && sub.equals("admin") && args[1].equalsIgnoreCase("charter")) {
+            for (var c : manager.data().charters) if (c.id.toLowerCase().startsWith(args[3].toLowerCase())) out.add(c.id);
             return out;
         }
         if (args.length == 3 && sub.equals("unions") && args[1].equalsIgnoreCase("info"))

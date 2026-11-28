@@ -116,6 +116,125 @@ public final class FactionsHook {
 
     public boolean available() { return resolve(); }
 
+    // ------------------------------------------------------------------
+    // Phase 10 veto seam (Factions 1.6.0, PUBLISHED contract — Crown
+    // consumes it EXACTLY as published, install-order independent):
+    // the methods live on the ArgutusFactions PLUGIN class:
+    //   registerDiscovery(claimKey, holderFactionId, holderPlayerId,
+    //                     charterId, windowEndsAt)   (windowEndsAt <= 0
+    //                     -> now + Factions' veto.refusal-window-days, 3)
+    //   setCharterActive(charterId, active)
+    //   releaseClaimVeto(claimKey, holderFactionId, holderPlayerId)
+    //   activeClaimVeto(claimKey, claimerFactionId, claimerPlayerId)
+    //                     -> ClaimVeto.Discovery (a record in Factions'
+    //                     classloader; read tolerantly by accessor name)
+    // War half (§C11 R1): registerWarDeclarationVeto /
+    // unregisterWarDeclarationVeto take a Factions WarDeclarationVeto
+    // callback — supplied here as a dynamic proxy over that interface —
+    // and warDeclarationVetoReason(declarer, target) reads it back.
+    // ------------------------------------------------------------------
+
+    private Object factionsPlugin;
+    private Method vRegisterDiscovery, vSetCharterActive, vReleaseClaimVeto, vActiveClaimVeto;
+    private Method vRegisterWarVeto, vUnregisterWarVeto, vWarVetoReason;
+    private Object warVetoProxy;
+    private boolean vetoTried, vetoOk;
+
+    private boolean resolveVeto() {
+        if (vetoTried) return vetoOk;
+        vetoTried = true;
+        try {
+            Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
+            if (plugin == null) return false;
+            factionsPlugin = plugin;
+            Class<?> pc = plugin.getClass();
+            vRegisterDiscovery = pc.getMethod("registerDiscovery", String.class, UUID.class, UUID.class, String.class, long.class);
+            vSetCharterActive = pc.getMethod("setCharterActive", String.class, boolean.class);
+            vReleaseClaimVeto = pc.getMethod("releaseClaimVeto", String.class, UUID.class, UUID.class);
+            vActiveClaimVeto = pc.getMethod("activeClaimVeto", String.class, UUID.class, UUID.class);
+            vRegisterWarVeto = pc.getMethod("registerWarDeclarationVeto",
+                    Class.forName("com.argutus.factions.logic.WarDeclarationVeto"));
+            vUnregisterWarVeto = pc.getMethod("unregisterWarDeclarationVeto",
+                    Class.forName("com.argutus.factions.logic.WarDeclarationVeto"));
+            vWarVetoReason = pc.getMethod("warDeclarationVetoReason", UUID.class, UUID.class);
+            vetoOk = true;
+            logger.info("Factions veto seam hooked (R15 claim veto + R1 war veto) - charter first refusal is a TRUE BLOCKING VETO.");
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("Factions veto seam unavailable (" + e.getMessage() + ") - charter vetoes degrade to Crown-side records only.");
+            vetoOk = false;
+            return false;
+        }
+    }
+
+    public boolean vetoAvailable() { return resolveVeto(); }
+
+    /** Register one discovered structure's first-refusal veto with Factions (windowEndsAt <= 0 -> Factions' default window). */
+    public void registerDiscovery(String claimKey, UUID holderFactionId, UUID holderPlayerId, String charterId, long windowEndsAt) {
+        if (!resolveVeto()) return;
+        try { vRegisterDiscovery.invoke(factionsPlugin, claimKey, holderFactionId, holderPlayerId, charterId, windowEndsAt); }
+        catch (ReflectiveOperationException e) { logger.warning("registerDiscovery failed: " + e.getMessage()); }
+    }
+
+    public void setCharterActive(String charterId, boolean active) {
+        if (!resolveVeto()) return;
+        try { vSetCharterActive.invoke(factionsPlugin, charterId, active); }
+        catch (ReflectiveOperationException e) { logger.warning("setCharterActive failed: " + e.getMessage()); }
+    }
+
+    public boolean releaseClaimVeto(String claimKey, UUID holderFactionId, UUID holderPlayerId) {
+        if (!resolveVeto()) return false;
+        try {
+            Object v = vReleaseClaimVeto.invoke(factionsPlugin, claimKey, holderFactionId, holderPlayerId);
+            return Boolean.TRUE.equals(v);
+        } catch (ReflectiveOperationException e) { return false; }
+    }
+
+    /** The charter id whose discovery currently vetoes this claim for this claimer, or null. */
+    public String activeClaimVetoCharter(String claimKey, UUID claimerFactionId, UUID claimerPlayerId) {
+        if (!resolveVeto()) return null;
+        try {
+            Object d = vActiveClaimVeto.invoke(factionsPlugin, claimKey, claimerFactionId, claimerPlayerId);
+            if (d == null) return null;
+            Object id = d.getClass().getMethod("charterId").invoke(d);
+            return id == null ? "" : String.valueOf(id);
+        } catch (ReflectiveOperationException e) { return null; }
+    }
+
+    /**
+     * Register Crown's ONE war-declaration veto (the §C11 union
+     * war-assent rule) with Factions. The handler returns a refusal
+     * reason or null. Idempotent: re-registering replaces nothing —
+     * the proxy is registered once per enable.
+     */
+    public void registerWarVeto(java.util.function.BiFunction<UUID, UUID, String> handler) {
+        if (!resolveVeto() || warVetoProxy != null) return;
+        try {
+            Class<?> vetoClass = Class.forName("com.argutus.factions.logic.WarDeclarationVeto");
+            warVetoProxy = java.lang.reflect.Proxy.newProxyInstance(
+                    vetoClass.getClassLoader(), new Class<?>[]{vetoClass},
+                    (proxy, method, args) -> {
+                        if ("vetoReason".equals(method.getName()) && args != null && args.length == 2)
+                            return handler.apply((UUID) args[0], (UUID) args[1]);
+                        return null;
+                    });
+            vRegisterWarVeto.invoke(factionsPlugin, warVetoProxy);
+            logger.info("Crown's union war-assent veto registered with Factions (§C11 R1 enforcement live).");
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("War-declaration veto registration failed: " + e.getMessage());
+            warVetoProxy = null;
+        }
+    }
+
+    /** First veto reason for a would-be declaration per Factions' own registry, or null when allowed. */
+    public String warDeclarationVetoReason(UUID declarer, UUID target) {
+        if (!resolveVeto()) return null;
+        try {
+            Object v = vWarVetoReason.invoke(factionsPlugin, declarer, target);
+            return v == null ? null : String.valueOf(v);
+        } catch (ReflectiveOperationException e) { return null; }
+    }
+
     private boolean resolveTreasury(Object faction) {
         if (tBalance != null) return true;
         try {
@@ -392,6 +511,42 @@ public final class FactionsHook {
             logger.warning("United Kingdom charter archive failed: " + e.getMessage());
             return false;
         }
+    }
+
+    /**
+     * §C12.4 right 3 (economic path): transfer ONE claim chunk between
+     * factions at the Factions level — the same live-collection
+     * technique as the United Kingdom merge (claims + claim times move,
+     * manager saved). Used by the charter buyout: the holder buys a
+     * third party's claim over its discovered structure at its paid cost.
+     */
+    @SuppressWarnings("unchecked")
+    public boolean transferClaim(String claimKey, UUID fromId, UUID toId) {
+        if (!resolve() || claimKey == null || fromId == null || toId == null) return false;
+        try {
+            Object from = byIdMethod.invoke(manager, fromId);
+            Object to = byIdMethod.invoke(manager, toId);
+            if (from == null || to == null) return false;
+            if (!(fClaims.invoke(from) instanceof Set fromClaims) || !(fClaims.invoke(to) instanceof Set toClaims)) return false;
+            if (!fromClaims.contains(claimKey)) return false;
+            fromClaims.remove(claimKey);
+            toClaims.add(claimKey);
+            if (fClaimTimes.invoke(from) instanceof Map fromTimes && fClaimTimes.invoke(to) instanceof Map toTimes) {
+                Object t = fromTimes.remove(claimKey);
+                toTimes.put(claimKey, t == null ? System.currentTimeMillis() : t);
+            }
+            saveMethod.invoke(manager);
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            logger.warning("Charter claim transfer failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /** The faction currently owning a claim key, or null (from live claim sets). */
+    public UUID claimOwnerOf(String claimKey) {
+        for (FactionInfo f : allFactions()) if (f.claims().contains(claimKey)) return f.id();
+        return null;
     }
 
     /**

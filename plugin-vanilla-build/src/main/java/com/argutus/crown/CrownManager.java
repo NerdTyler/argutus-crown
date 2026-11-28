@@ -4,6 +4,7 @@ import com.argutus.crown.hook.CoreHook;
 import com.argutus.crown.hook.FactionsHook;
 import com.argutus.crown.hook.FaithHook;
 import com.argutus.crown.hook.NpcsHook;
+import com.argutus.crown.hook.SiblingHooks;
 import com.argutus.crown.logic.ClaimMath;
 import com.argutus.crown.logic.CoalitionMath;
 import com.argutus.crown.logic.CoreMath;
@@ -66,6 +67,8 @@ public final class CrownManager {
     private final FaithHook faith;
     private final CoreHook core;
     private final com.argutus.crown.hook.BlueMapHook blueMap;
+    private final SiblingHooks siblings;
+    private final CharterEngine charters;
     private CrownStore store;
     private CrownData data;
 
@@ -73,19 +76,32 @@ public final class CrownManager {
     private final Map<UUID, Long> unitePending = new HashMap<>(); // seniorId -> epoch day proposed
 
     public CrownManager(JavaPlugin plugin, FactionsHook factions, NpcsHook npcs, FaithHook faith,
-                        CoreHook core, com.argutus.crown.hook.BlueMapHook blueMap) {
+                        CoreHook core, com.argutus.crown.hook.BlueMapHook blueMap, SiblingHooks siblings) {
         this.plugin = plugin;
         this.factions = factions;
         this.npcs = npcs;
         this.faith = faith;
         this.core = core;
         this.blueMap = blueMap;
+        this.siblings = siblings;
+        this.charters = new CharterEngine(this);
     }
 
     public void enable() {
         store = new CrownStore(plugin.getDataFolder());
         data = store.load();
         if (!data.catchUpDone) catchUp();
+        // §C11 R1 enforcement + §C12 R15 vetoes, install-order independent:
+        // register Crown's war-assent veto and re-register every live
+        // discovery veto with Factions (its registry is in-memory).
+        factions.registerWarVeto((declarer, target) -> {
+            if (canDeclareWarIndependently(declarer)) return null;
+            UnionRec u = data.unionInvolving(declarer);
+            return "Personal union: " + nameOf(declarer) + " is the junior partner of "
+                    + (u == null ? "a union" : nameOf(u.senior))
+                    + " and holds no sovereign's assent for a separate war (§C11).";
+        });
+        charters.reregisterVetoes();
         refreshMapModes();
     }
 
@@ -100,7 +116,14 @@ public final class CrownManager {
     public FactionsHook factions() { return factions; }
     public NpcsHook npcs() { return npcs; }
     public FaithHook faith() { return faith; }
+    public CoreHook core() { return core; }
+    public SiblingHooks siblings() { return siblings; }
+    public CharterEngine charters() { return charters; }
     public JavaPlugin plugin() { return plugin; }
+
+    /** Config read for sibling classes in this package (the engine). */
+    double cfgOf(String path, double def) { return cfg(path, def); }
+    int cfgIOf(String path, int def) { return cfgI(path, def); }
 
     public static long today() { return System.currentTimeMillis() / 86_400_000L; }
 
@@ -187,6 +210,13 @@ public final class CrownManager {
                 plugin.getLogger().warning("Political layer refresh failed: " + e.getMessage());
             }
         }, polTicks, polTicks);
+        // §C12 discovery polling (throttled; query-first, locate fallback).
+        long pollTicks = Math.max(20, cfgI("charters.poll-seconds", 10)) * 20L;
+        Bukkit.getScheduler().runTaskTimer(plugin, () -> {
+            try { charters.pollDiscoveries(); } catch (Exception e) {
+                plugin.getLogger().warning("Charter discovery poll failed: " + e.getMessage());
+            }
+        }, pollTicks, pollTicks);
         Bukkit.getScheduler().runTaskTimer(plugin, () -> {
             try {
                 ZoneId zone = ZoneId.of(plugin.getConfig().getString("timezone", "America/Detroit"));
@@ -221,6 +251,7 @@ public final class CrownManager {
         processPretenders(all, byId, now);     // emergence + strength drift
         processCoalitions(all, byId, now);     // formation + exit
         processClaims(all, byId, now);         // presence renewal, expiry, holy-site claims, fabrication completion
+        charters.daily(now);                   // §C12: charter expiry, discovery-claim lapse, veto upkeep
         for (var f : all) evaluateMissions(f, now);
         processUnions(all, byId, now);         // strain re-tests, dissolution
         // Infamy decay
@@ -257,6 +288,9 @@ public final class CrownManager {
             data.infamy.merge(newOwner, cfg("infamy.claim-seizure", 6), Double::sum);
             // A claim the taker held diplomatically is fulfilled by possession.
             data.claims.removeIf(c -> c.holder.equals(newId) && c.claimKey.equals(key));
+            // §C12.4 right 1: a chartered holder taking land inside its
+            // region earns the claim discount (rebate from the fund).
+            charters.discountRebateFor(newId, key);
         }
         // Claims that vanished entirely (unclaimed): old holder remembers them too.
         for (var e : new ArrayList<>(data.lastOwner.entrySet())) {
@@ -360,6 +394,7 @@ public final class CrownManager {
                 }
                 data.warsEnded.add(booked);
             }
+            data.warDeclarations.remove(pair); // the §L7.2 verdict cache belongs to the war, not the pair forever
         }
         data.warWatch.clear();
         for (var e : liveScores.entrySet()) {
@@ -391,10 +426,51 @@ public final class CrownManager {
             myScore = w.scoreFor(me); enemyScore = w.scoreFor(enemy);
         }
         double deficit = Math.max(0, enemyScore - myScore);
-        double next = ExhaustionMath.accrue(exhaustionOf(me), cfg("exhaustion.base-per-war-day", 1.2),
+        // Phase 10 terms: Blockades §B6 pressure (served, tolerant — 0
+        // when Blockades is absent) and the Letters §L7.2 declaration
+        // modifier (the declarer's accrual scaled for the verdict's
+        // first war days; Letters computes the verdict, Crown consumes).
+        double cur = exhaustionOf(me);
+        double next = ExhaustionMath.accrue(cur, cfg("exhaustion.base-per-war-day", 1.2),
                 occupied, cfg("exhaustion.occupied-home-per-claim", 0.6),
-                deficit, cfg("exhaustion.score-deficit-factor", 0.05), cfg("exhaustion.max", 100));
+                deficit, cfg("exhaustion.score-deficit-factor", 0.05), cfg("exhaustion.max", 100),
+                cfg("exhaustion.blockade-per-day", 0.8), siblings.blockadePressureOf(me));
+        String decl = warDeclarationFor(me, enemy, warStartDay);
+        if (decl != null) {
+            String[] p = decl.split("\\|", 4);
+            if (p.length == 4 && p[0].equals(me.toString())) {
+                double factor = ExhaustionMath.declarationFactor(now - warStartDay,
+                        parseD(p[1]), (int) parseL(p[2]));
+                next = ExhaustionMath.scaleAccrual(cur, next, factor);
+            }
+        }
         data.exhaustion.put(me.toString(), next);
+    }
+
+    /**
+     * The consumed Letters §L7.2 verdict for a war pair, cached in
+     * CrownData.warDeclarations as "declarer|factor|days|warStartDay".
+     * Resolution asks Letters (through SiblingHooks) in both directions
+     * once per war; a guaranteed channel's empty package (R61) caches as
+     * no modifier. Returns the cached line or null.
+     */
+    private String warDeclarationFor(UUID a, UUID b, long warStartDay) {
+        String pair = pairKey(a, b);
+        String cached = data.warDeclarations.get(pair);
+        if (cached != null) return cached.isEmpty() ? null : cached;
+        var verdict = siblings.declarationVerdictFor(a, b);
+        UUID declarer = a;
+        if (verdict.days() <= 0 && verdict.factor() >= 1.0) {
+            var reverse = siblings.declarationVerdictFor(b, a);
+            if (reverse.days() > 0 || reverse.factor() < 1.0) { verdict = reverse; declarer = b; }
+        }
+        if (verdict.days() <= 0 || verdict.factor() >= 1.0) {
+            data.warDeclarations.put(pair, "");
+            return null;
+        }
+        String line = declarer + "|" + verdict.factor() + "|" + verdict.days() + "|" + warStartDay;
+        data.warDeclarations.put(pair, line);
+        return line;
     }
 
     // ---- successions: legitimacy inputs, claimant pool, union re-tests ----
@@ -420,6 +496,11 @@ public final class CrownManager {
                     data.claimantPool.add(f.id() + "|" + oldLeader + "|FORMER_LEADER|" + now);
                 data.leaderHistory.put(key, current);
                 data.leaderSince.put(key, now);
+                // The coronation moment: Crown calls Artifacts'
+                // REGALIA_ENTHRONED mapping for the new ruler (§A5.1b —
+                // Artifacts files the legitimacy event back through
+                // Crown's own append API when regalia answers).
+                siblings.notifyRegaliaEnthroned(f.id(), "succession in " + f.name());
                 unionRetest(f.id(), now);
             }
         }
@@ -1229,6 +1310,7 @@ public final class CrownManager {
         addPrestige(u.senior, prestigeOf(junior), "inheritance of the union");
         data.prestige.remove(junior.toString());
         data.exhaustion.remove(junior.toString());
+        siblings.notifyRegaliaEnthroned(u.senior, "the United Kingdom proclamation");
         core.annals("UNITED_KINGDOM", nameOf(u.senior) + " and " + nameOf(junior) + " become ONE REALM — the United Kingdom of "
                 + nameOf(u.senior) + ". Claims pooled, peoples kept, the junior charter archived with honour"
                 + (charterArchived ? " in the senior constitution's archive." : " in Crown's charter record.")
@@ -1237,6 +1319,179 @@ public final class CrownManager {
         save();
         return "The United Kingdom is proclaimed. Your people are now citizens of " + nameOf(u.senior)
                 + "; your charter is archived, your homes and faiths untouched.";
+    }
+
+    // ==================================================================
+    // PHASE 10 PUBLIC WRITE APIs (consumed reflectively by Schemes,
+    // Artifacts, Factions and Companies — signatures are contracts).
+    // Every write lands in Crown's OWN stores/ledger: legitimacy moves
+    // ONLY as ledger events (§C4 invariant intact — there is still no
+    // path that sets or adds a legitimacy VALUE from outside).
+    // ==================================================================
+
+    /**
+     * THE legitimacy append (canonical name; Artifacts A5.1b, Factions
+     * R37): append ONE priced event of a KNOWN class to the ledger.
+     * Crown prices the class from its config (LegitimacyEvents); the
+     * caller supplies only class + context. Unknown classes are
+     * refused (false) — the closed set is the anti-grind wall.
+     */
+    public boolean recordLegitimacyEvent(UUID factionId, String eventClass, String context) {
+        if (factionId == null || eventClass == null) return false;
+        String cls = eventClass.toUpperCase();
+        java.util.Map<String, Double> overrides = new java.util.HashMap<>();
+        for (String known : com.argutus.crown.logic.LegitimacyEvents.KNOWN_CLASSES) {
+            double v = plugin.getConfig().getDouble("legitimacy.event." + known, Double.NaN);
+            if (!Double.isNaN(v)) overrides.put(known, v);
+        }
+        if ("DISCOVERY".equals(cls)) {
+            double v = cfg("charters.legitimacy-discovery-event", 2);
+            overrides.put("DISCOVERY", v);
+        }
+        double delta = com.argutus.crown.logic.LegitimacyEvents.price(cls, overrides);
+        if (Double.isNaN(delta)) return false;
+        data.addLegitimacyEvent(factionId, today(), delta, cls, context == null ? "" : context);
+        save();
+        return true;
+    }
+
+    /** Alias probed by Artifacts/Factions — delegates to the canonical append. */
+    public boolean appendLegitimacyEvent(UUID factionId, String eventClass, String context) {
+        return recordLegitimacyEvent(factionId, eventClass, context);
+    }
+
+    /** Alias probed by Artifacts — delegates to the canonical append. */
+    public boolean recordCrownEvent(UUID factionId, String eventClass, String context) {
+        return recordLegitimacyEvent(factionId, eventClass, context);
+    }
+
+    /**
+     * Dedicated R37 event method (Factions files TRADITION_REPUDIATED
+     * through the plugin-level (UUID,String,String) append; this is the
+     * manager-level twin it may also bind). Additive — Factions' older
+     * adminLegitimacyEvent fallback path keeps working unchanged.
+     */
+    public boolean fileTraditionRepudiated(UUID factionId, String traditionId) {
+        return recordLegitimacyEvent(factionId, "TRADITION_REPUDIATED",
+                "founding tradition repudiated: " + (traditionId == null ? "" : traditionId));
+    }
+
+    /**
+     * Schemes' sized legitimacy door: file ONE ledger event with the
+     * delta Schemes sized under its own rules (Undermine). Still a
+     * ledger EVENT through Crown's own append — never a score write.
+     */
+    public boolean fileLegitimacyEvent(UUID factionId, String cause, double size) {
+        if (factionId == null || cause == null || cause.isBlank() || size == 0) return false;
+        data.addLegitimacyEvent(factionId, today(), size, cause.toUpperCase(), "filed by a sibling system");
+        save();
+        return true;
+    }
+
+    /** Alias probed by Schemes — delegates to fileLegitimacyEvent. */
+    public boolean addLegitimacyEvent(UUID factionId, String cause, double size) {
+        return fileLegitimacyEvent(factionId, cause, size);
+    }
+
+    /**
+     * Schemes Fabricate Claim mint: create a §C2 FABRICATED claim in
+     * Crown's store through Crown's own claim path. Returns the claim
+     * id (an existing identical claim's id when one already stands).
+     */
+    public String createFabricatedClaim(UUID holder, UUID target, String claimKey, String qualityTier) {
+        if (holder == null || target == null || claimKey == null || claimKey.isBlank()) return "";
+        for (ClaimRec c : data.claims)
+            if (c.holder.equals(holder) && c.claimKey.equals(claimKey)) return c.id;
+        ClaimRec c = new ClaimRec("C-" + (++data.claimSeq), holder, target, claimKey, "FABRICATED", today());
+        data.claims.add(c);
+        save();
+        plugin.getLogger().info("Fabricated claim minted via the Schemes seam: " + c.id + " for " + holder
+                + " on " + claimKey + " (quality " + (qualityTier == null ? "" : qualityTier) + ").");
+        return c.id;
+    }
+
+    /** Alias probed by Schemes. */
+    public String mintFabricatedClaim(UUID holder, UUID target, String claimKey, String qualityTier) {
+        return createFabricatedClaim(holder, target, claimKey, qualityTier);
+    }
+
+    /** Alias probed by Schemes. */
+    public String addFabricatedClaim(UUID holder, UUID target, String claimKey, String qualityTier) {
+        return createFabricatedClaim(holder, target, claimKey, qualityTier);
+    }
+
+    /** Schemes late-exposure door: destroy a claim in Crown's store by claim id (or claim key). */
+    public boolean destroyClaim(String claimId) {
+        if (claimId == null || claimId.isBlank()) return false;
+        boolean removed = data.claims.removeIf(c -> c.id.equalsIgnoreCase(claimId) || c.claimKey.equals(claimId));
+        if (removed) save();
+        return removed;
+    }
+
+    /** Alias probed by Schemes. */
+    public boolean removeClaim(String claimId) { return destroyClaim(claimId); }
+
+    /** Alias probed by Schemes. */
+    public boolean voidClaim(String claimId) { return destroyClaim(claimId); }
+
+    /**
+     * Schemes R55: grant the victim of an exposed forgery an
+     * annexation-grade casus belli — recorded in Crown's CB ledger and
+     * made actionable as a claim chip (a pressing claim on the
+     * fabricator's heartland, NOT limited to the stolen land).
+     */
+    public boolean grantCasusBelli(UUID victim, UUID fabricator, String reason) {
+        if (victim == null || fabricator == null) return false;
+        data.casusBelli.add(victim + "|" + fabricator + "|" + today() + "|" + (reason == null ? "" : reason.replace("|", "/")));
+        data.claimChips.merge(victim.toString(), 1, Integer::sum);
+        core.annals("CASUS_BELLI", nameOf(victim) + " holds an annexation-grade casus belli against "
+                + nameOf(fabricator) + " — " + (reason == null ? "" : reason) + ".");
+        notifyLeader(victim, "An annexation-grade casus belli is yours against " + nameOf(fabricator)
+                + " (a claim chip has been granted — /crown chip).");
+        save();
+        return true;
+    }
+
+    /** Alias probed by Schemes. */
+    public boolean addCasusBelli(UUID victim, UUID fabricator, String reason) {
+        return grantCasusBelli(victim, fabricator, reason);
+    }
+
+    /** Alias probed by Schemes. */
+    public boolean recordCasusBelli(UUID victim, UUID fabricator, String reason) {
+        return grantCasusBelli(victim, fabricator, reason);
+    }
+
+    /** The R55 grant under its Schemes-side name. */
+    public boolean grantAnnexationCasusBelli(UUID victim, UUID fabricator, String reason) {
+        return grantCasusBelli(victim, fabricator, reason);
+    }
+
+    /**
+     * Companies §18.8 consumption: a sovereign default lands in the
+     * legitimacy ledger as a priced SOVEREIGN_DEFAULT event — through
+     * the ledger, never a score touch. Direct API form.
+     */
+    public boolean recordSovereignDefault(UUID factionId, String detail) {
+        return recordLegitimacyEvent(factionId, "SOVEREIGN_DEFAULT",
+                detail == null || detail.isBlank() ? "sovereign loan default (§18.8)" : detail);
+    }
+
+    /**
+     * Companies §18.8 consumption, theater form: consume one structured
+     * "CROWN_EVENT|type=sovereign_default|faction=<name>|detail=<text>"
+     * line (the exact line Companies 1.1.0 emits) into the ledger.
+     * Returns true when the line was a Crown sovereign-default event
+     * and the faction resolved. COMPANY_EVENT lines are Justice's
+     * pattern and are refused here.
+     */
+    public boolean consumeCrownEventLine(String line) {
+        String[] parsed = com.argutus.crown.logic.LegitimacyEvents.parseCrownEventLine(line);
+        if (parsed == null) return false;
+        for (var f : factions.allFactions())
+            if (f.name().equalsIgnoreCase(parsed[0])) return recordSovereignDefault(f.id(), parsed[1]);
+        plugin.getLogger().warning("CROWN_EVENT sovereign_default named an unknown faction: " + parsed[0]);
+        return false;
     }
 
     // ---- admin / RCON surface ----
@@ -1317,6 +1572,9 @@ public final class CrownManager {
         if (!unrest.isEmpty()) sets.put("Est. Unrest", unrest);
         if (!exhaustionLayer.isEmpty()) sets.put("Est. Exhaustion", exhaustionLayer);
         blueMap.refresh(sets);
+        // §C12.11 FRONTIER shading: chartered ground is a public fact;
+        // discovery pins NEVER appear here (§C12.6 — locations are private).
+        blueMap.refreshShapes("Frontier", charters.frontierShapes());
         refreshPoliticalLayer();
     }
 

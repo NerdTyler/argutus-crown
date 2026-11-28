@@ -37,6 +37,35 @@ ArgutusFactions. Optional unlocks:
   world as it stands (no retroactive occupations or infamy), and
   recognises cores from current holdings + demographics.
 
+## Status (2026-11-27): v1.2.0 — IMPLEMENTED (§C12 Charters + wave seams)
+
+- **Charters (§C12):** Personal / Standard / Grand exploration
+  charters (75/radius 8/14d · 400/20/30 · 1500/40/60), company
+  charters under license, Nether/End in scope. Structure discovery
+  detection is QUERY-FIRST (public `Chunk#getStructures` /
+  `World#getStructures` / `hasStructureAt` — javap-verified on both
+  platform API jars) with the spec's locate-polling design as the
+  automatic fallback; QC3 verdict + the Youer-runtime caveat are in
+  SPEC §C12's implementation record. First refusal is a TRUE
+  BLOCKING VETO on the Factions 1.6.0 pre-claim hook (consumed
+  exactly as published); charter fees feed the Frontier Bounty
+  Fund; rights = claim-discount rebate, exploitation gating with
+  MANUAL per-structure guests, first refusal; prospects ship ON
+  (R14 measured: 3.97 ms avg per full chunk column on the build
+  VM, async + capped). Hub GUI + `/crown charters …` full parity.
+- **Wave seams:** Blockades exhaustion term
+  (`exhaustion.blockade-per-day: 0.8`, trailing pressure param);
+  Letters §L7.2 verdict consumption (declarer's accrual ×factor
+  for the verdict's first days); Companies §18.8 sovereign-default
+  consumption (`CROWN_EVENT|…` → priced ledger event); Schemes'
+  four Crown writes live on CrownManager (fabricated claims,
+  legitimacy events, claim destruction, casus belli); the priced
+  legitimacy append `recordLegitimacyEvent(UUID,String,String)`
+  (+ aliases) closes Artifacts' A5.1b and Factions' R37 filings,
+  and Crown calls REGALIA_ENTHRONED into Artifacts at succession
+  and United Kingdom. 98/98 tests per variant. Staged in
+  `staged-phase10/`; NOT deployed (coordinator's train).
+
 ## Status (2026-11-27): v1.1.0 — IMPLEMENTED (§C11 runtime wave)
 
 - **Personal unions (§C11) — now a living system, not just a

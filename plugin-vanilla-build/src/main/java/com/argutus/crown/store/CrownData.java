@@ -1,8 +1,10 @@
 package com.argutus.crown.store;
 
 import com.argutus.crown.logic.LegitimacyMath;
+import com.argutus.crown.model.CharterRec;
 import com.argutus.crown.model.ClaimRec;
 import com.argutus.crown.model.CoalitionRec;
+import com.argutus.crown.model.DiscoveryRec;
 import com.argutus.crown.model.FabricationRec;
 import com.argutus.crown.model.OccupationRec;
 import com.argutus.crown.model.PretenderRec;
@@ -40,6 +42,18 @@ public final class CrownData {
     public final List<UnionRec> unions = new ArrayList<>();
     public final List<ProposalRec> proposals = new ArrayList<>();
     public final List<FabricationRec> fabrications = new ArrayList<>();
+    // §C12 (Phase 10): charters, discoveries, the Frontier Bounty Fund
+    // (a ledger balance fed ONLY by charter fees — R17), casus-belli
+    // grants (Schemes R55), claim-discount rebates already paid, and
+    // per-war Letters §L7.2 verdicts already consumed.
+    public final List<CharterRec> charters = new ArrayList<>();
+    public final List<DiscoveryRec> discoveries = new ArrayList<>();
+    public final List<String> casusBelli = new ArrayList<>();      // "victimUuid|fabricatorUuid|day|reason"
+    public final List<String> prospects = new ArrayList<>();       // §C12.5: "charterId|day|label|world:cx:cz"
+    public final List<String> rebatedClaims = new ArrayList<>();   // "factionUuid|claimKey" — discount rebate paid once per claim
+    public final Map<String, String> warDeclarations = new LinkedHashMap<>(); // pairKey -> "declarerUuid|factor|days|warStartDay"
+    public double bountyFund;
+    public int charterSeq, discoverySeq;
 
     public final Map<String, Double> exhaustion = new LinkedHashMap<>();  // factionId -> 0..100
     public final Map<String, Double> infamy = new LinkedHashMap<>();
@@ -138,6 +152,31 @@ public final class CrownData {
         return -1;
     }
 
+    // ---- §C12 lookups ----
+
+    public CharterRec charterById(String id) {
+        if (id == null) return null;
+        for (CharterRec c : charters) if (c.id.equalsIgnoreCase(id)) return c;
+        return null;
+    }
+
+    public DiscoveryRec discoveryByAnchor(String anchorKey) {
+        for (DiscoveryRec d : discoveries) if (d.anchorKey.equals(anchorKey)) return d;
+        return null;
+    }
+
+    public DiscoveryRec discoveryById(String id) {
+        if (id == null) return null;
+        for (DiscoveryRec d : discoveries) if (d.id.equalsIgnoreCase(id)) return d;
+        return null;
+    }
+
+    public List<DiscoveryRec> discoveriesOf(String charterId) {
+        List<DiscoveryRec> out = new ArrayList<>();
+        for (DiscoveryRec d : discoveries) if (d.charterId.equals(charterId)) out.add(d);
+        return out;
+    }
+
     // ---- legitimacy ledger (the ONLY way legitimacy ever moves - §C4) ----
 
     public void addLegitimacyEvent(UUID factionId, long day, double delta, String kind, String detail) {
@@ -228,6 +267,15 @@ public final class CrownData {
         m.put("archivedCharters", new ArrayList<>(archivedCharters));
         m.put("warsEnded", new ArrayList<>(warsEnded));
         m.put("warWatch", new ArrayList<>(warWatch));
+        List<Map<String, Object>> l9 = new ArrayList<>(); charters.forEach(r -> l9.add(r.toMap())); m.put("charters", l9);
+        List<Map<String, Object>> l10 = new ArrayList<>(); discoveries.forEach(r -> l10.add(r.toMap())); m.put("discoveries", l10);
+        m.put("casusBelli", new ArrayList<>(casusBelli));
+        m.put("prospects", new ArrayList<>(prospects));
+        m.put("rebatedClaims", new ArrayList<>(rebatedClaims));
+        m.put("warDeclarations", new LinkedHashMap<>(warDeclarations));
+        m.put("bountyFund", bountyFund);
+        m.put("charterSeq", charterSeq);
+        m.put("discoverySeq", discoverySeq);
         m.put("lastDailyDate", lastDailyDate);
         m.put("catchUpDone", catchUpDone);
         m.put("claimSeq", claimSeq);
@@ -272,6 +320,16 @@ public final class CrownData {
         strList(m.get("archivedCharters"), d.archivedCharters);
         if (m.get("weeklyMarks") instanceof Map<?, ?> map) for (var e : map.entrySet())
             if (e.getValue() instanceof Number n) d.weeklyMarks.put(String.valueOf(e.getKey()), n.longValue());
+        for (Map<String, Object> r : mapList(m.get("charters"))) { CharterRec x = CharterRec.fromMap(r); if (x != null) d.charters.add(x); }
+        for (Map<String, Object> r : mapList(m.get("discoveries"))) { DiscoveryRec x = DiscoveryRec.fromMap(r); if (x != null) d.discoveries.add(x); }
+        strList(m.get("casusBelli"), d.casusBelli);
+        strList(m.get("prospects"), d.prospects);
+        strList(m.get("rebatedClaims"), d.rebatedClaims);
+        if (m.get("warDeclarations") instanceof Map<?, ?> map) for (var e : map.entrySet())
+            d.warDeclarations.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
+        d.bountyFund = m.get("bountyFund") instanceof Number n ? n.doubleValue() : 0;
+        d.charterSeq = intOf(m.get("charterSeq"));
+        d.discoverySeq = intOf(m.get("discoverySeq"));
         d.lastDailyDate = m.get("lastDailyDate") == null ? "" : String.valueOf(m.get("lastDailyDate"));
         d.catchUpDone = Boolean.TRUE.equals(m.get("catchUpDone"));
         d.claimSeq = intOf(m.get("claimSeq"));

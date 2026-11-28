@@ -110,7 +110,13 @@ Director competence confidence. NO grindable actions: legitimacy
 is weather made from your record — there is NO API path that adds
 legitimacy outside the event ledger (tested invariant). Displayed
 in /f as a band + recent causes ("-12: unconstitutional seizure,
-unatoned"). PRETENDERS: at low legitimacy with a plausible rival
+unatoned"). One named event class among the triumph band:
+TRADITION_REPUDIATED — a faction repudiating its FOUNDING
+tradition appends a NEGATIVE triumph-class event through this
+ledger (Factions Traditions addendum; ruling R37, 2026-11-27 —
+the delta is priced in Crown's config like every triumph-band
+event; Factions files the fact, Crown prices it). PRETENDERS:
+at low legitimacy with a plausible rival
 (deposed leader's heir, popular general, exiled officer), a
 pretender may emerge — a named character with a claim, courted/
 funded by foreign factions (espionage/diplomacy), rising if
@@ -364,7 +370,8 @@ CLASSES (all numbers config, §C12.12):
   (§C12.6): the only class that blocks rival attribution.
 Region = the circle of chunks within `radius` of the center
 chunk, in ONE dimension (Overworld by default; Nether/End
-charters are a config-gated class flag, QC8). The center is set
+charters ship in the first build — Tyler's ruling R18,
+2026-11-27). The center is set
 at issue from the issuer's position or a named map point; it
 may sit anywhere — inside claims, outside them, across them.
 A charter is NOT land and never behaves like land (§C12.7).
@@ -381,9 +388,18 @@ claims, which Crown licenses directly (no lord on the frontier
 to ask). The countersign is a diplomacy act, not upkeep: the
 Director NEVER countersigns or refuses on a player's behalf
 (§C0; Viceroy may propose). PERSONAL charters need no one's
-permission — that is the point of them. FEES are a system sink,
-the same species as Factions claim costs: money leaves the
-economy at issue; nothing in §C12 mints money, ever. TRADING:
+permission — that is the point of them. FEES feed the FRONTIER
+BOUNTY FUND (Tyler's ruling R17, 2026-11-27): a Crown-held
+fund fed ONLY by charter issue/renewal fees — transfers in
+aggregate, never a faucet; the fund can only pay out what
+fees put in. The fund pays two bounties, both config-governed
+(§C12.12): a DISCOVERY bounty on the first MAJOR discovery
+recorded under a charter in a region, and a THREAT bounty for
+pacifying a discovered hostile structure (its guardians and
+spawners cleared, recorded by the same vicinity machinery) —
+the frontier pays its explorers out of its explorers' fees,
+and an empty fund pays nothing. Nothing in §C12 mints money,
+ever. TRADING:
 a live charter is a sellable instrument on Companies contract
 rails (§6) — sale transfers holder + remaining term + the
 charter's UNDISCOVERED region; discoveries already recorded
@@ -486,21 +502,30 @@ Three rights, all expiring with the charter:
    geometry, not true structure bounds (QC3) — a chest two
    blocks outside the radius is outside the law, and the spec
    says so rather than pretending otherwise.
-3. FIRST REFUSAL — when a THIRD PARTY claims a chunk inside
-   the region covering a DISCOVERED structure, the holder may,
-   within the refusal window (config days), BUY THE CLAIM at
-   its paid cost from the claimer (transfer on Factions rails)
-   or release it; if the holder releases or lets the window
-   lapse, the claimer pays the holder CHARTER COMPENSATION
-   (config fraction of the claim cost, transfer, never a
-   faucet) and keeps the land. HONEST LIMIT, named not buried:
-   a true blocking first-refusal (the third party's claim
-   cannot complete until the holder passes) needs a Factions
-   pre-claim veto seam — the SAME missing API as §C11
-   remainder R1. Until Factions grows it, first refusal is
-   economic (buyout-or-compensation), not procedural; if the
-   seam lands, this right upgrades to blocking without a spec
-   change to anything else in §C12.
+3. FIRST REFUSAL — when a THIRD PARTY attempts to claim a
+   chunk inside an actively chartered region covering a
+   DISCOVERED structure, the holder's first refusal is a TRUE
+   BLOCKING VETO for the length of the refusal window (config
+   days): the claims system REFUSES the claim outright while
+   the window runs, and the ground sits unclaimed until the
+   holder acts or the window lapses (Tyler's ruling R15,
+   2026-11-27, closing ruling: "yes add it"). Inside the
+   window the holder may claim the ground themselves (right
+   1's discount applies) or RELEASE the veto early. The
+   economic path is the FALLBACK, unchanged: for claims the
+   holder declines to veto and claims that fall outside the
+   window, the holder may, within the refusal window, BUY
+   THE CLAIM at its paid cost from the claimer (transfer on
+   Factions rails) or release it; if the holder releases or
+   lets the window lapse, the claimer pays the holder CHARTER
+   COMPENSATION (config fraction of the claim cost, transfer,
+   never a faucet) and keeps the land. BUILD DEPENDENCY,
+   named not buried: the veto rides a Factions-side PRE-CLAIM
+   HOOK — the same seam as §C11 remainder R1 — approved as a
+   named build dependency of the Phase 10 wave. §C12 CITES
+   the hook and does not specify it: Factions owns its claims
+   internals, and the hook's contract is Factions' to
+   publish.
 
 ### C12.5 Survey prospects (the honest resource find)
 
@@ -520,8 +545,12 @@ They carry NO rights — no gating, no discount — only knowledge,
 which is itself tradable (§C12.9 is why that matters).
 FEASIBILITY FLAG: full-chunk scans are the known cost risk;
 the build must bound the scan (block-list match with per-chunk
-caps, off the main thread) and prove the tick cost on both
-variants, or prospects ship OFF by config (QC4).
+caps, off the main thread) and MEASURE the tick cost on both
+variants. Tyler ruled (R14, 2026-11-27): prospects ship ONLY
+if the measured cost is cheap — `charters.prospects.enabled`
+defaults to whatever the build-time measurement says; if the
+cost is marginal, "is it fun" is the stated tiebreaker, and
+the measurement + the call are recorded in the build report.
 
 ### C12.6 Competing charters
 
@@ -543,7 +572,13 @@ that a charter exists, never what it has found.
 
 ### C12.7 Third-party claims (a charter is not land)
 
-A charter confers NO land rights and blocks NO claim. If a
+A charter confers NO land rights. It blocks exactly one
+thing, through exactly one door: a third-party claim over a
+DISCOVERED structure inside the region, and only while the
+holder's first-refusal window runs — the blocking veto of
+§C12.4 right 3, exercised through the Factions pre-claim
+hook (Tyler's ruling R15, 2026-11-27). Outside that window
+and that door, a charter blocks NOTHING. If a
 third party claims inside a chartered region: the claim stands
 at full normal cost; the holder is notified once (a fact in
 the charter view, not a ping obligation — §C0); §C12.4 right 3
@@ -583,10 +618,15 @@ but-unexploited structure for the thief's faction (they learn
 where it is; nothing else changes hands), ledgered and
 attribution-rolled under §25.11's existing rules; counter-
 intelligence sweeps and turned agents behave as §25.11 already
-specifies. A PERSONAL charter has no faction to infiltrate —
-its locations can only be stolen by stealing the paper: the
-charter instrument item/record itself is out of espionage
-scope in v1 (QC6). The victim is not notified (espionage is
+specifies. PERSONAL charters are IN espionage scope on the
+same terms (Tyler's ruling R16, 2026-11-27: the v1 shield was
+an exploit — a faction leader scouting on a personal charter
+kept his finds unstealable): the steal-documents mission may
+target a personal charter's registry record exactly as a
+faction's — the registry is a Crown record, and the mission
+targets the record, so a loner's discoveries are stealable
+whether or not he has a faction to infiltrate. The victim is
+not notified (espionage is
 silent; §C8's zero-notification spirit applies to secrets too)
 unless a sweep catches the agent — then Justice takes its
 course under existing law.
@@ -641,9 +681,12 @@ charters.legitimacy-discovery-event 2 (triumph band, per charter)
 charters.poll-seconds 10 · vicinity per structure type (village
 96, stronghold 128, monument 96, ancient-city 96, trial-chambers
 80, mansion 112, fortress 96, bastion 96, end-city 96, minor 48)
-charters.prospects.enabled true (pending QC4 proof) ·
-scan-caps per chunk per block type
-charters.dimensions.nether false · end false
+charters.prospects.enabled — set by the build-time tick
+measurement on both variants (R14); scan-caps per chunk per
+block type
+charters.dimensions.nether true · end true (R18)
+charters.fund.discovery-bounty 100 · threat-bounty 150
+(fee-fed only; pays nothing when empty — R17)
 
 ### C12.13 Tests (build-time, both variants)
 
@@ -660,7 +703,7 @@ an unrecorded anchor in radius, ignores recorded ones);
 zero-notification invariant for espionage theft (no event to
 the victim on success).
 
-## Open questions — §C12 (for Tyler)
+## Open questions — §C12 (RULING PASS 1, Tyler 2026-11-27)
 
 QC3: STRUCTURE DETECTION FEASIBILITY (the build's first
 proof): is a structure-at-position query (NMS) viable
@@ -668,36 +711,213 @@ IDENTICALLY on Paper 26.3 and the 1.21.1 hybrid? §C12 is
 specced on the public-API locate-polling baseline so the
 system survives a NO — but vicinity circles are approximate
 law at structure edges, and Tyler should know the precision
-he is buying before the build starts.
-QC4: PROSPECT SCAN COST: chunk-generation block scans must be
-proven cheap on both variants or prospects ship config-OFF.
-Does Tyler want prospects at all if they cost real tick time
-on the hybrid?
-QC5: FIRST REFUSAL, ECONOMIC VS BLOCKING: §C12.4 ships the
-buyout-or-compensation form because Factions has no pre-claim
-veto seam (same gap as §C11 R1). If Tyler wants true blocking
-refusal, the ask is a Factions veto-seam build — his call
-whether charters justify it.
-QC6: PERSONAL CHARTER ESPIONAGE: v1 puts a loner's discovery
-locations outside espionage scope (no faction to infiltrate).
-Fair protection for the small player, or an exploit factions
-will route around (a faction leader scouting on a personal
-charter to keep finds unstealable)? Options: personal finds
-by a faction MEMBER are stealable through their faction;
-or personal charters held by faction officers count as
-faction instruments. Tyler's call.
-QC7: FEE DESTINATION: issue fees are specced as a system sink
-(like claim costs). Alternative: fees accrue to a Crown
-frontier fund that pays discovery bounties — but bounties are
-a faucet unless the fund is strictly fee-fed (transfers only
-in aggregate). Sink is the safe default; flagging because it
-is a real design fork.
-QC8: DIMENSION CHARTERS: Nether/End charters are config-gated
-OFF in the defaults. The Nether has no frontier politics today
-(vampire night rules aside) — does Tyler want fortress/bastion
-charters in the first build or a later wave?
-QC9: VILLAGE EXPLOITATION EDGE: gating villager trade inside
-vicinity bounds also gates the holder's own casual visitors
-unless named as guests. Guest lists are per-structure manual
-adds in this spec — acceptable friction, or should faction
-ALLIANCE (Factions relations) auto-extend guest rights?
+he is buying before the build starts. **NOT RULED in Pass 1 —
+remains open as the build's first proof.**
+QC4: PROSPECT SCAN COST — **RESOLVED, CONDITIONAL (R14,
+Tyler 2026-11-27):** prospects ship only if the build-time
+tick measurement proves cheap on both variants;
+`charters.prospects.enabled` defaults to the measurement,
+and "is it fun" is the tiebreaker at marginal cost (§C12.5
+amended).
+QC5: FIRST REFUSAL, ECONOMIC VS BLOCKING — **RESOLVED:
+BLOCKING (R15, Tyler 2026-11-27, closing ruling 20:53 EST:
+"yes add it").** The Factions pre-claim veto seam is
+approved and is a named build dependency of the Phase 10
+wave; with it, first refusal is a true blocking veto inside
+its window and the economic path is the fallback (§C12.4
+right 3 and §C12.7 amended). The Pass 1 explainer is kept
+below — it documents why the seam exists.
+Plain-language explainer: AS ORIGINALLY SPECCED, first
+refusal is money, not a wall. You charter a region, your
+expedition finds a stronghold, and the discovery is yours.
+If a rival then claims the chunk over that stronghold, the
+claim simply happens — you cannot stop it. What you get is a
+3-day window to BUY the claim off them at exactly what they
+paid for it; if you pass, they keep the land and owe you
+compensation (half the claim cost) for building on your find.
+A BLOCKING veto would change the claim itself: their claim
+could not complete at all until you said yes or the window
+ran out — your charter would freeze their settling around
+your discoveries. Concrete case: you find the stronghold on
+Monday; the rival claims over it Tuesday. Economic form:
+claim stands Tuesday, you choose buyout-or-compensation by
+Friday. Blocking form: their claim sits frozen, unbuilt and
+unowned, until you pass — much stronger protection for the
+explorer, but also a brand-new power to stall a rival's
+expansion, and it needs a Factions build (a pre-claim veto
+seam) that does not exist yet — the same missing API as §C11
+remainder R1. The question is only: is the stronger form
+worth that build?
+QC6: PERSONAL CHARTER ESPIONAGE — **RESOLVED: EXPLOIT,
+PATCHED (R16, Tyler 2026-11-27).** The v1 shield is removed:
+personal charters are in espionage scope like faction
+charters, and a personal charter's discovery locations are
+stealable through the registry (§C12.9 amended).
+QC7: FEE DESTINATION — **RESOLVED (R17, Tyler 2026-11-27):**
+fees feed the FRONTIER BOUNTY FUND (fee-fed only, never a
+faucet), paying discovery and frontier-threat bounties
+(§C12.2 amended).
+QC8: DIMENSION CHARTERS — **RESOLVED (R18, Tyler
+2026-11-27):** Nether/End charters are IN the first build
+(§C12.1, §C12.12 amended).
+QC9: STRUCTURE GUEST RIGHTS / ALLIANCE AUTO-EXTEND —
+**RESOLVED: MANUAL (R19, Tyler 2026-11-27, closing ruling
+20:53 EST).** Guest rights are granted manually, per
+structure, by the holder naming the guest — §C12.4 right 2
+already reads this way ("guests the holder names") — and a
+faction alliance does NOT auto-extend them: an ally is
+refused at the interaction until named, exactly like anyone
+else. The Pass 1 explainer is kept below.
+Plain-language explainer: when you hold a
+discovered structure, the charter GATES it — only your people
+and guests you name can open its chests, use its trial
+vaults, or trade with its villagers; everyone else is refused
+at the interaction. A GUEST is a named outsider you add to
+that structure's list by hand. The question is whether a
+faction ALLIANCE should do that automatically: if Argutus
+and Resurection are allied, does every Resurection member
+instantly become a guest at every structure Argutus holds —
+the village you chartered, the stronghold you found
+yesterday and haven't told anyone about? Concrete case:
+Argutus charters a village; Cat (Resurection, allied) rides
+over to trade. Manual form (current spec): she is refused at
+the villager until an Argutus officer adds her name to that
+village's guest list — one deliberate act per structure.
+Auto-extend: she trades immediately, because the alliance
+exists — convenient, but a brand-new ally gains access to
+every gated structure you hold the moment the alliance is
+signed, including unannounced finds. The question is only:
+convenience, or control?
+
+### §C12 IMPLEMENTATION RECORD — ArgutusCrown 1.2.0 (2026-11-27, Phase 10 pass)
+
+SHIPPED (both variants, 98/98 tests green per variant — 72 baseline + 26 new):
+
+- QC3 VERDICT (the build's first proof): a structure-at-position
+  query EXISTS as public API, identically in both platform API jars
+  (javap-verified against the exact jars both variants compile
+  against): Chunk#getStructures(), World#getStructures(int,int),
+  World#hasStructureAt(Position, Structure), and
+  GeneratedStructure#getBoundingBox() (true bounds). The NMS route
+  is NOT identical across the variants — Paper 26.3's structure
+  registry/constants differ from 1.21.1's (26.3 drops the classic
+  Structure constants for a registry-driven set) — and is NOT used;
+  structures resolve by Registry.STRUCTURE key string on both.
+  Detection is QUERY-FIRST (true bounds; anchor = bounding-box
+  centre) with the spec's locate-polling baseline implemented in
+  full as the automatic fallback for any world where the platform
+  query throws/unsupported (per-world latch + log line). CAVEAT,
+  stated plainly: Youer's runtime implementation of the Bukkit
+  chunk-structure query cannot be proven from the API jar at build
+  time (no Youer server jar in the workspace, no stack plugin uses
+  it yet) — hybrid detection is proven at deploy by the coordinator;
+  if the query misbehaves there, the polling fallback carries
+  detection with vicinity-circle precision, exactly the specced
+  baseline. Gating bounds remain vicinity geometry per §C12.4.
+- CHARTERS: three classes at the §C12.12 design defaults
+  (Personal 75/8/14 · Standard 400/20/30 · Grand 1500/40/60);
+  personal (one active per player, Vault fee), faction (leader
+  issues, treasury pays), company under license (home-faction
+  leader countersigns when the region touches claims; Crown
+  licenses claim-free frontier directly; one active per company).
+  Nether/End charters IN (R18 — the charter's world is its
+  dimension; dimension-flagged structure types gate by world).
+  GRAND exclusivity at issue + attribution suppression (§C12.6).
+  Fees feed the FRONTIER BOUNTY FUND (R17 — ledger balance,
+  fee-fed only; discovery bounty 100 on a charter's first MAJOR
+  discovery, threat bounty 150 on pacification; an empty fund
+  pays nothing). Renewal at 0.75 with lineage carried (legitimacy
+  never re-fires). Trading to players (Vault) and factions
+  (treasury) — holder + term transfer, discovery credit immovable.
+- DISCOVERIES: registry keyed by anchor (world|type|coords) —
+  dedupe is structural. Annals line names discoverer + holder.
+  MAJOR under a FACTION charter appends ONE legitimacy event per
+  charter LINEAGE (DISCOVERY class, priced by
+  charters.legitimacy-discovery-event = 2). Discovery claims (§C2,
+  kind DISCOVERY) lapse on the grace clock at expiry.
+- RIGHTS: (1) claim discount — Factions exposes no price hook, so
+  Crown rebates the discounted fraction of Factions' own tiered
+  price (25/40/50 CITED from ClaimCost) from the fund when it
+  observes the holder taking a claim inside the region (once per
+  claim; named approximation of the at-the-till price). (2)
+  Exploitation gating on ordinary cancellable events: containers,
+  trial vaults, villager trades (village), end-portal frames
+  (stronghold), treasure blocks (monument gold, ancient-city
+  sculk) — holder's people + holder-NAMED guests only (R19 manual,
+  per structure; alliances auto-extend nothing); MINOR gets the
+  container line for the 7-day loot window; landowner supersession
+  per §C12.7. (3) FIRST REFUSAL as a TRUE BLOCKING VETO through
+  the Factions 1.6.0 pre-claim hook, consumed EXACTLY as published
+  (registerDiscovery / setCharterActive / releaseClaimVeto /
+  activeClaimVeto; claimKey = world:cx:cz; windowEndsAt computed
+  from charters.refusal-window-days = 3). The economic fallback
+  (buyclaim at paid cost on Factions rails via a live-collection
+  claim transfer; release -> compensation at 0.5 of paid cost)
+  ships alongside. The war half of the seam now enforces §C11 R1:
+  Crown registers ONE WarDeclarationVeto proxy (junior partner
+  without assent is refused on every Factions declare path).
+- PROSPECTS (R14): SHIP, enabled. Build-time measurement on the
+  build VM (1.5 shared CPUs): the bounded tally over a full chunk
+  column (98,304 positions) averages 3.97 ms (vanilla tree) /
+  3.85 ms (hybrid tree); the live scan runs OFF the main thread on
+  a chunk snapshot, only for new chunks inside active charter
+  regions, watch-list switch + per-type caps (64) + early exit.
+  Verdict: cheap. Prospects are region-level, approximate, Annals
+  survey notes, no rights.
+- ESPIONAGE (R16): personal charters are ordinary registry
+  records — stealable on the same terms as faction charters;
+  Crown's records carry no victim-notification path for reads
+  (zero-notification invariant unit-tested at the codec level).
+- WAVE SEAMS (same build): exhaustion gains the trailing
+  blockadePressure term (config exhaustion.blockade-per-day: 0.8;
+  ArgutusBlockades#blockadePressureOf(String) pulled reflectively,
+  absence/no-data = 0, accrual never breaks); Letters §L7.2
+  consumption (Crown finds the war's first-declaration letter in
+  Letters' records by warPair, reads ArgutusLetters#declarationBonus,
+  scales the DECLARER's accrual by the verdict factor for its
+  first days — R61's empty package = no modifier); Companies
+  §18.8 consumption (recordSovereignDefault + consumeCrownEventLine
+  parse the exact CROWN_EVENT|type=sovereign_default line into a
+  priced SOVEREIGN_DEFAULT ledger event; COMPANY_EVENT is Justice's
+  pattern and is refused here); Schemes' four Crown writes exposed
+  on CrownManager with the exact probed names/signatures
+  (createFabricatedClaim(+mint/add aliases) -> String,
+  fileLegitimacyEvent(+add alias) (UUID,String,double),
+  destroyClaim(+remove/void aliases) (String),
+  grantCasusBelli(+add/record aliases + grantAnnexationCasusBelli)
+  — all through Crown's own claim store / ledger / chip paths);
+  the legitimacy append exposed as recordLegitimacyEvent
+  (UUID,String,String) CANONICAL on both ArgutusCrown and
+  CrownManager with appendLegitimacyEvent / recordCrownEvent as
+  delegating aliases — priced closed class set (LegitimacyEvents:
+  TRADITION_REPUDIATED −6, REGALIA_ENTHRONED +4, REGALIA_CAPTURED
+  +5, REGALIA_RECOVERED +3, RELIC_ENSHRINED +3, REGALIA_DESTROYED
+  −6, SOVEREIGN_DEFAULT −8, DISCOVERY +2; config legitimacy.event.*
+  overrides) — closing Artifacts' A5.1b seam and Factions' R37
+  filing (plus a dedicated fileTraditionRepudiated twin;
+  Factions' adminLegitimacyEvent fallback untouched); Crown's
+  succession + United Kingdom moments CALL Artifacts'
+  fireCrownEvent("ENTHRONED", …) for the faction's bound REGALIA
+  (REGALIA_ENTHRONED's caller now exists).
+- SURFACES (Interface Law): hub CHARTERS page (list, issue flows
+  incl. company-id chat capture, detail with renew/discoveries/
+  sell picker + chat price, discovery detail with per-structure
+  guest management) + /crown charters list|info|issue|renew|sell|
+  discoveries|guest|unguest|release|buyclaim with full tab
+  completion + /crown admin charters + /crown admin charter void
+  + BlueMap FRONTIER shading (public regions; discovery pins never
+  on the public map). NO parity exceptions.
+
+NAMED APPROXIMATIONS / REMAINDERS:
+- A1 CLAIM DISCOUNT is a fund rebate observed at the daily cycle,
+  not an at-the-till price (Factions has no price hook — the same
+  seam family as R1; the rebate is exact in amount).
+- A2 PACIFICATION (threat bounty) reads: a holder-side spawner
+  break inside the bounds + a poll finding no CreatureSpawner tile
+  entity in the anchor chunk. Structures whose spawners live
+  outside the anchor chunk may need the break recorded per chunk.
+- A3 COMPANY charter "crew" for gating/polling = home-faction
+  members + the issuing officer (Companies exposes no crew roster
+  seam); the charter's exploitation holder is the company, read
+  through those people.
+- A4 QC3 hybrid runtime proof (above) lands at deploy.

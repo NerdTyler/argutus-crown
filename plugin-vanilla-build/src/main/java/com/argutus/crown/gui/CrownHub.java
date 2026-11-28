@@ -46,6 +46,8 @@ public final class CrownHub implements Listener {
     private final Map<UUID, String> flowMode = new HashMap<>();     // SUBJUGATE | PROTECTION | UNION | FABRICATE | CHIP
     private final Map<UUID, UUID> flowTarget = new HashMap<>();     // chosen faction in a flow
     private final Map<UUID, UUID> unionTarget = new HashMap<>();    // awaiting sovereign name for this target
+    private final Map<UUID, String> sellAwait = new HashMap<>();    // §C12: awaiting a sell price in chat: "charterId|PLAYER|name" / "charterId|FACTION|uuid"
+    private final Map<UUID, Boolean> companyAwait = new HashMap<>(); // §C12: awaiting a company id in chat for a licensed charter
 
     public CrownHub(CrownManager manager) { this.manager = manager; }
 
@@ -100,6 +102,8 @@ public final class CrownHub implements Listener {
         act(p, inv, 14, item(Material.SHIELD, "§eWar", "§7Exhaustion — yours exact, theirs a band"), "nav:WAR");
         act(p, inv, 16, item(Material.BOOK, "§eMissions", "§7Short trees. Reward-only. Optional."), "nav:MISSIONS");
         act(p, inv, 19, item(Material.CHAINMAIL_CHESTPLATE, "§eOccupation", "§7Settling %, one number per claim"), "nav:OCCUPATION");
+        act(p, inv, 20, item(Material.COMPASS, "§eCharters", "§7The frontier: charters, discoveries, rights",
+                "§7Fund: §f" + (int) d.bountyFund + " §7(fee-fed)"), "nav:CHARTERS");
         act(p, inv, 21, item(Material.BELL, "§eCoalitions", "§7Who is organising against whom"), "nav:COALITION");
         act(p, inv, 23, item(Material.GOLDEN_APPLE, "§eUnions", "§7Personal unions & the United Kingdom"), "nav:UNIONS");
         p.openInventory(inv);
@@ -482,14 +486,192 @@ public final class CrownHub implements Listener {
         p.openInventory(inv);
     }
 
+    // ------------------------------------------------------------ charters (§C12.11 — full parity with /crown charters)
+
+    public void openCharters(Player p) {
+        Inventory inv = inv("Charters", 54);
+        begin(p, "CHARTERS", inv);
+        var d = manager.data();
+        var engine = manager.charters();
+        int slot = 0;
+        for (var c : d.charters) {
+            if (!engine.holderSide(p, c)) continue;
+            if (slot >= 36) break;
+            act(p, inv, slot++, item(Material.COMPASS, "§6" + c.id + " — " + c.clazz + " charter",
+                    "§7Holder: §f" + engine.holderDisplay(c),
+                    "§7Region: §f" + c.world + " " + c.centerCx + "," + c.centerCz + " (radius " + c.radius + ")",
+                    "§7State: §f" + c.state + " §7· until day " + c.expiryDay,
+                    "§7Discoveries: §f" + d.discoveriesOf(c.id).size(),
+                    "§7Click for detail, renew, discoveries, sale"), "charter:" + c.id);
+        }
+        if (slot == 0) inv.setItem(4, item(Material.PAPER, "§7You hold no charters",
+                "§7Buy one below and walk it. A charter is bought",
+                "§7once and ridden — no upkeep, ever."));
+        inv.setItem(36, item(Material.PAPER, "§eFrontier Bounty Fund: §f" + (int) d.bountyFund,
+                "§7Fed ONLY by charter fees. It pays discovery and",
+                "§7threat bounties — and nothing when it is empty."));
+        var personal = engine.classSpec("PERSONAL");
+        var standard = engine.classSpec("STANDARD");
+        var grand = engine.classSpec("GRAND");
+        act(p, inv, 45, item(Material.LEATHER_BOOTS, "§eIssue PERSONAL charter (here)",
+                "§7Fee " + (int) personal.fee() + " · radius " + personal.radiusChunks() + " · " + personal.days() + " days",
+                "§7The loner game. One active per player."), "charter-issue:PERSONAL");
+        act(p, inv, 46, item(Material.FILLED_MAP, "§eIssue STANDARD charter (here)",
+                "§7Fee " + (int) standard.fee() + " · radius " + standard.radiusChunks() + " · " + standard.days() + " days",
+                "§7Faction treasury pays; leader issues."), "charter-issue:STANDARD");
+        act(p, inv, 47, item(Material.END_CRYSTAL, "§eIssue GRAND charter (here)",
+                "§7Fee " + (int) grand.fee() + " · radius " + grand.radiusChunks() + " · " + grand.days() + " days",
+                "§7EXCLUSIVE: blocks rival attribution in its ground."), "charter-issue:GRAND");
+        act(p, inv, 48, item(Material.EMERALD, "§eIssue COMPANY charter (here)…",
+                "§7Under license: your home faction's leader countersigns",
+                "§7when the region touches claims; Crown licenses",
+                "§7claim-free frontier directly."), "charter-issue:COMPANY");
+        p.openInventory(inv);
+    }
+
+    public void openCharterDetail(Player p, String charterId) {
+        var d = manager.data();
+        var c = d.charterById(charterId);
+        if (c == null) { openCharters(p); return; }
+        var engine = manager.charters();
+        Inventory inv = inv("Charter " + c.id, 27);
+        begin(p, "CHARTER", inv);
+        inv.setItem(4, item(Material.COMPASS, "§6" + c.id + " — " + c.clazz + " charter",
+                "§7Holder: §f" + engine.holderDisplay(c),
+                "§7Region: §f" + c.world + " " + c.centerCx + "," + c.centerCz + " (radius " + c.radius + ")",
+                "§7State: §f" + c.state + " §7· issued day " + c.issuedDay + " · until day " + c.expiryDay,
+                "§7Rights while live: claim discount · exploitation · first refusal"));
+        if (engine.holderSide(p, c)) {
+            act(p, inv, 10, item(Material.CLOCK, "§eRenew", "§7Fresh term at the renewal factor;",
+                    "§7discoveries ride on, triumph not re-counted"), "charter-renew:" + c.id);
+            act(p, inv, 12, item(Material.BOOK, "§eDiscoveries", "§7What this charter has found —",
+                    "§7locations shown only to the holder"), "charter-discoveries:" + c.id);
+            act(p, inv, 14, item(Material.EMERALD, "§eSell…", "§7Holder + remaining term transfer;",
+                    "§7recorded discoveries stay credited to their finders"), "charter-sell:" + c.id);
+        }
+        p.openInventory(inv);
+    }
+
+    public void openCharterDiscoveries(Player p, String charterId) {
+        var d = manager.data();
+        var c = d.charterById(charterId);
+        if (c == null) { openCharters(p); return; }
+        Inventory inv = inv("Discoveries — " + c.id, 54);
+        begin(p, "DISCOVERIES", inv);
+        int slot = 0;
+        for (var disc : d.discoveriesOf(c.id)) {
+            if (slot >= 36) break;
+            act(p, inv, slot++, item(disc.major ? Material.END_CRYSTAL : Material.PAPER,
+                    "§e" + disc.typeId.replace('_', ' ') + " §7(" + disc.id + ")",
+                    "§7At §f" + disc.world + " " + disc.ax + "," + disc.ay + "," + disc.az,
+                    "§7Found day " + disc.day + " by " + org.bukkit.Bukkit.getOfflinePlayer(disc.discoverer).getName(),
+                    disc.major ? "§7MAJOR — rights attach" : "§7Minor — loot window only",
+                    disc.pacified ? "§aPACIFIED" : "§7Not pacified",
+                    "§7Guests named: §f" + disc.guests.size() + " §7(click to manage)"), "discovery:" + disc.id);
+        }
+        if (slot == 0) inv.setItem(4, item(Material.PAPER, "§7Nothing found yet", "§7Walk the region. The frontier speaks to charter holders."));
+        slot = 36;
+        for (String pr : d.prospects) {
+            if (!pr.startsWith(c.id + "|")) continue;
+            String[] parts = pr.split("\\|", 4);
+            if (parts.length == 4 && slot < 45)
+                inv.setItem(slot++, item(Material.SPYGLASS, "§eProspect: " + parts[2],
+                        "§7Near §f" + parts[3] + " §7(day " + parts[1] + ")", "§7Approximate — counts, not veins. No rights ride on it."));
+        }
+        p.openInventory(inv);
+    }
+
+    public void openDiscoveryDetail(Player p, String discoveryId) {
+        var d = manager.data();
+        var disc = d.discoveryById(discoveryId);
+        if (disc == null) { openCharters(p); return; }
+        var engine = manager.charters();
+        Inventory inv = inv("Discovery " + disc.id, 27);
+        begin(p, "DISCOVERY", inv);
+        inv.setItem(4, item(Material.COMPASS, "§e" + disc.typeId.replace('_', ' ') + " §7(" + disc.id + ")",
+                "§7At §f" + disc.world + " " + disc.ax + "," + disc.ay + "," + disc.az,
+                "§7Charter: §f" + disc.charterId + " §7· found day " + disc.day,
+                "§7First refusal, buyout and release ride the text twin:",
+                "§7/crown charters release|buyclaim " + disc.id));
+        int slot = 9;
+        for (String g : disc.guests) {
+            if (slot >= 17) break;
+            var off = org.bukkit.Bukkit.getOfflinePlayer(java.util.UUID.fromString(g));
+            act(p, inv, slot++, item(Material.PLAYER_HEAD, "§eGuest: " + off.getName(),
+                    "§7Named by hand for THIS structure (R19).", "§cClick to unname"), "charter-unguest:" + disc.id + ":" + g);
+        }
+        act(p, inv, 18, item(Material.WRITABLE_BOOK, "§eName a guest…",
+                "§7Pick an online player. Per structure, by hand —",
+                "§7alliances never auto-extend (R19)."), "charter-guestpick:" + disc.id);
+        p.openInventory(inv);
+    }
+
+    public void openCharterSellPicker(Player p, String charterId) {
+        Inventory inv = inv("Sell " + charterId + " to…", 54);
+        begin(p, "SELLPICK", inv);
+        int slot = 0;
+        for (Player online : org.bukkit.Bukkit.getOnlinePlayers()) {
+            if (online.equals(p) || slot >= 27) continue;
+            act(p, inv, slot++, item(Material.PLAYER_HEAD, "§e" + online.getName(),
+                    "§7Sell to this player — you will type the price in chat"), "charter-sellto:" + charterId + ":PLAYER:" + online.getName());
+        }
+        for (var fac : manager.factions().allFactions()) {
+            if (slot >= 45) break;
+            act(p, inv, slot++, item(Material.WHITE_BANNER, "§e" + fac.name(),
+                    "§7Sell to this faction — you will type the price in chat"), "charter-sellto:" + charterId + ":FACTION:" + fac.id());
+        }
+        p.openInventory(inv);
+    }
+
+    public void openGuestPicker(Player p, String discoveryId) {
+        Inventory inv = inv("Name a guest at " + discoveryId, 54);
+        begin(p, "GUESTPICK", inv);
+        int slot = 0;
+        for (Player online : org.bukkit.Bukkit.getOnlinePlayers()) {
+            if (slot >= 45) break;
+            act(p, inv, slot++, item(Material.PLAYER_HEAD, "§e" + online.getName(),
+                    "§7Name this player a guest at the structure"), "charter-guest:" + discoveryId + ":" + online.getName());
+        }
+        p.openInventory(inv);
+    }
+
     // ------------------------------------------------------------ chat capture (union sovereign)
 
     @EventHandler
     public void onChat(AsyncPlayerChatEvent e) {
         Player p = e.getPlayer();
-        if (!unionTarget.containsKey(p.getUniqueId())) return;
+        boolean sell = sellAwait.containsKey(p.getUniqueId());
+        boolean company = companyAwait.containsKey(p.getUniqueId());
+        if (!sell && !company && !unionTarget.containsKey(p.getUniqueId())) return;
         e.setCancelled(true);
         String msg = e.getMessage().trim();
+        if (sell) {
+            String spec = sellAwait.remove(p.getUniqueId());
+            Bukkit.getScheduler().runTask(manager.plugin(), () -> {
+                if (msg.equalsIgnoreCase("cancel")) { p.sendMessage("§7[Crown] Sale cancelled."); return; }
+                double price;
+                try { price = Double.parseDouble(msg); }
+                catch (NumberFormatException ex) { p.sendMessage("§c[Crown] That was not a price — sale cancelled."); return; }
+                String[] parts = spec.split("\\|", 3);
+                if (parts[1].equals("PLAYER")) {
+                    Player buyer = Bukkit.getPlayerExact(parts[2]);
+                    if (buyer == null) { p.sendMessage("§c[Crown] That buyer is no longer online."); return; }
+                    p.sendMessage("§e[Crown] " + manager.charters().sellToPlayer(p, parts[0], buyer, price));
+                } else {
+                    p.sendMessage("§e[Crown] " + manager.charters().sellToFaction(p, parts[0], UUID.fromString(parts[2]), price));
+                }
+            });
+            return;
+        }
+        if (company) {
+            companyAwait.remove(p.getUniqueId());
+            Bukkit.getScheduler().runTask(manager.plugin(), () -> {
+                if (msg.equalsIgnoreCase("cancel")) { p.sendMessage("§7[Crown] Company charter cancelled."); return; }
+                p.sendMessage("§e[Crown] " + manager.charters().issueCompany(p, msg,
+                        p.getWorld().getName(), p.getLocation().getBlockX() >> 4, p.getLocation().getBlockZ() >> 4));
+            });
+            return;
+        }
         UUID target = unionTarget.remove(p.getUniqueId());
         Bukkit.getScheduler().runTask(manager.plugin(), () -> {
             if (msg.equalsIgnoreCase("cancel")) { p.sendMessage("§7[Crown] Union proposal cancelled."); return; }
@@ -526,8 +708,50 @@ public final class CrownHub implements Listener {
                     case "OCCUPATION" -> openOccupation(p);
                     case "COALITION" -> openCoalition(p);
                     case "UNIONS" -> openUnions(p);
+                    case "CHARTERS" -> openCharters(p);
                     default -> openHub(p);
                 }
+            }
+            case "charter" -> openCharterDetail(p, parts[1]);
+            case "charter-issue" -> {
+                switch (parts[1]) {
+                    case "PERSONAL" -> p.sendMessage("§e[Crown] " + manager.charters().issuePersonal(p,
+                            p.getWorld().getName(), p.getLocation().getBlockX() >> 4, p.getLocation().getBlockZ() >> 4));
+                    case "STANDARD", "GRAND" -> p.sendMessage("§e[Crown] " + manager.charters().issueFaction(p, parts[1],
+                            p.getWorld().getName(), p.getLocation().getBlockX() >> 4, p.getLocation().getBlockZ() >> 4));
+                    case "COMPANY" -> {
+                        companyAwait.put(p.getUniqueId(), Boolean.TRUE);
+                        p.closeInventory();
+                        p.sendMessage("§e[Crown] Name the company the license is for (type it in chat, or 'cancel'):");
+                    }
+                    default -> { }
+                }
+                if (!"COMPANY".equals(parts[1])) openCharters(p);
+            }
+            case "charter-renew" -> {
+                p.sendMessage("§e[Crown] " + manager.charters().renew(p, parts[1]));
+                openCharterDetail(p, parts[1]);
+            }
+            case "charter-discoveries" -> openCharterDiscoveries(p, parts[1]);
+            case "discovery" -> openDiscoveryDetail(p, parts[1]);
+            case "charter-sell" -> openCharterSellPicker(p, parts[1]);
+            case "charter-sellto" -> {
+                // parts[1] = charter id, parts[2] = "PLAYER:name" or "FACTION:uuid"
+                String[] rest = parts[2].split(":", 2);
+                sellAwait.put(p.getUniqueId(), parts[1] + "|" + rest[0] + "|" + rest[1]);
+                p.closeInventory();
+                p.sendMessage("§e[Crown] Type the sale price in chat (or 'cancel'):");
+            }
+            case "charter-guestpick" -> openGuestPicker(p, parts[1]);
+            case "charter-guest" -> {
+                Player guest = org.bukkit.Bukkit.getPlayerExact(parts[2]);
+                if (guest != null) p.sendMessage("§e[Crown] " + manager.charters().addGuest(p, parts[1], guest));
+                openDiscoveryDetail(p, parts[1]);
+            }
+            case "charter-unguest" -> {
+                Player guest = org.bukkit.Bukkit.getPlayer(java.util.UUID.fromString(parts[2]));
+                if (guest != null) p.sendMessage("§e[Crown] " + manager.charters().removeGuest(p, parts[1], guest));
+                openDiscoveryDetail(p, parts[1]);
             }
             case "subject" -> openSubject(p, UUID.fromString(parts[1]));
             case "proposal" -> {

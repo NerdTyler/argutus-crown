@@ -1,4 +1,4 @@
-# ArgutusCrown 1.1.0 - the grand-strategy layer for ArgutusFactions.
+# ArgutusCrown 1.2.0 - the grand-strategy layer for ArgutusFactions.
 # Every number from SPEC.md (§C0-C11) lives here. §C0 LAW: everything must
 # happen TO the player or PAY the player - the Director carries all upkeep.
 timezone: "America/Detroit"
@@ -43,6 +43,7 @@ exhaustion:
   base-per-war-day: 1.2          # §C3: automatic accrual - no player management surface exists
   occupied-home-per-claim: 0.6   # extra per occupied home claim per day
   score-deficit-factor: 0.05     # extra per point of war-score deficit per day
+  blockade-per-day: 0.8          # Phase 10 (Blockades §B6): extra per day x blockadePressureOf(faction) 0..1, served by ArgutusBlockades; absent = 0
   max: 100
   recovery-per-day: 2.5          # in peace
   band-high: 50
@@ -59,6 +60,18 @@ legitimacy:
   reign-week-delta: 1            # per full week of continuous reign, appended weekly
   faith-sanction-delta: 3        # state faith at peace with the crown (Faith censure ~ 0)
   faith-censure-delta: -6        # state faith censuring the crown (Faith hook)
+  # Phase 10 priced event classes for the public append API
+  # (recordLegitimacyEvent): sibling systems file the CLASS, Crown
+  # prices it here like every triumph-band event (§C4). DISCOVERY is
+  # priced by charters.legitimacy-discovery-event below.
+  event:
+    TRADITION_REPUDIATED: -6     # Factions R37: repudiating a founding tradition
+    REGALIA_ENTHRONED: 4         # Artifacts A5.1b closed set
+    REGALIA_CAPTURED: 5
+    REGALIA_RECOVERED: 3
+    RELIC_ENSHRINED: 3
+    REGALIA_DESTROYED: -6
+    SOVEREIGN_DEFAULT: -8        # Companies §18.8: a sovereign loan default
   pretender-present-delta: -4    # per active pretender, appended weekly while one exists
   pretenders:
     emerge-threshold: 35         # legitimacy below this can breed a pretender
@@ -102,6 +115,40 @@ unions:
   strain-constitution-violation: 25  # per decree-class amendment imposed on the junior's constitution
   strain-succession-retest: 10
   war-assent-days: 7             # §C11: the sovereign's assent lets the junior wage a separate war this long
+
+charters:
+  # §C12.12 — ALL values DESIGN DEFAULTS (none Tyler-locked).
+  personal: { fee: 75, radius-chunks: 8, days: 14 }
+  standard: { fee: 400, radius-chunks: 20, days: 30 }
+  grand: { fee: 1500, radius-chunks: 40, days: 60 }
+  company-license: { max-active: 1 }
+  claim-discount-factor: 0.5
+  # Factions' tiered claim prices, CITED from Factions ClaimCost
+  # (25/40/50 at 0-9 / 10-19 / 20+ held; founding claim free) — used
+  # for the discount rebate and the first-refusal buyout/compensation.
+  claim-tier1: 25
+  claim-tier2: 40
+  claim-tier3: 50
+  refusal-window-days: 3
+  compensation-fraction: 0.5
+  renewal-factor: 0.75
+  grace-days: 3
+  minor-loot-window-days: 7
+  legitimacy-discovery-event: 2  # triumph band, per charter lineage
+  poll-seconds: 10
+  prospects:
+    # R14: build-time measurement (CharterMathTest.scanCostIsCheap,
+    # Phase 10 build VM, 1.5 shared CPUs): the bounded tally over a
+    # full-height chunk column (98,304 positions) averages 3.97 ms —
+    # and it executes OFF the main thread on a chunk snapshot, only
+    # for NEW chunks inside active charter regions, with per-type
+    # caps + early exit. Identical scan code on both variants.
+    # Verdict: cheap — prospects ship ON.
+    enabled: true
+  dimensions: { nether: true, end: true }   # R18: dimension charters are IN (the charter's world is its dimension)
+  fund:
+    discovery-bounty: 100        # first MAJOR discovery under a charter (fee-fed only; empty fund pays nothing — R17)
+    threat-bounty: 150           # pacifying a discovered hostile structure
 
 map:
   refresh-minutes: 10            # BlueMap refresh cadence for the data layers (Faith, Claims & Cores exact-public; Est. Unrest, Est. Exhaustion estimated)
