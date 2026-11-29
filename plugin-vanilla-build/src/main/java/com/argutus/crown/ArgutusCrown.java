@@ -14,7 +14,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import java.util.UUID;
 
 /**
- * ArgutusCrown 1.1.0 — the grand-strategy addon for ArgutusFactions
+ * ArgutusCrown 1.2.1 — the grand-strategy addon for ArgutusFactions
  * (SPEC.md §C0–§C11, "the Paradox pack"). Separate jar, softdepends on
  * ArgutusFactions / ArgutusCore / ArgutusNpcs / ArgutusFaith / Vault /
  * BlueMap and degrades gracefully: no Factions -> data-only shell; no
@@ -72,40 +72,47 @@ public final class ArgutusCrown extends JavaPlugin {
     public CrownManager manager() { return manager; }
 
     // ---------------------------------------------------------- public API
+    // 1.2.1 (HIGH-4): EVERY entry point null-guards `manager` (the
+    // ArgutusArtifacts / ArgutusJustice pattern) - a reflective caller
+    // arriving before enable completes or after a failed enable gets
+    // the documented degrade (0 / false / empty / neutral default),
+    // never an NPE.
 
-    public double legitimacyOf(UUID factionId) { return manager.legitimacy(factionId); }
-    public String legitimacyBand(UUID factionId) { return manager.legitimacyBand(factionId); }
-    public double exhaustionOf(UUID factionId) { return manager.exhaustionOf(factionId); }
-    public double prestigeOf(UUID factionId) { return manager.prestigeOf(factionId); }
+    public double legitimacyOf(UUID factionId) { return manager == null ? 0 : manager.legitimacy(factionId); }
+    public String legitimacyBand(UUID factionId) { return manager == null ? "" : manager.legitimacyBand(factionId); }
+    public double exhaustionOf(UUID factionId) { return manager == null ? 0 : manager.exhaustionOf(factionId); }
+    public double prestigeOf(UUID factionId) { return manager == null ? 0 : manager.prestigeOf(factionId); }
 
     /** Prestige is a reward currency other systems may pay in (Faith's Theocracy cure bonus reads here). */
-    public void recordPrestige(UUID factionId, double amount, String why) { manager.addPrestige(factionId, amount, why); }
+    public void recordPrestige(UUID factionId, double amount, String why) { if (manager != null) manager.addPrestige(factionId, amount, why); }
 
     /** The faction's overlord, or null when it answers to nobody. */
     public UUID overlordOf(UUID factionId) {
+        if (manager == null) return null;
         SubjectRec s = manager.data().subjectOf(factionId);
         return s == null ? null : s.overlord;
     }
 
-    public int subjectCount(UUID overlordId) { return manager.data().subjectsOf(overlordId).size(); }
+    public int subjectCount(UUID overlordId) { return manager == null ? 0 : manager.data().subjectsOf(overlordId).size(); }
 
     /** Diplomatic claims the holder presses against the target faction. */
     public int claimCount(UUID holder, UUID target) {
+        if (manager == null) return 0;
         int n = 0;
         for (var c : manager.data().claims) if (c.holder.equals(holder) && c.targetFaction.equals(target)) n++;
         return n;
     }
 
-    public boolean isCore(UUID factionId, String claimKey) { return manager.isCore(factionId, claimKey); }
+    public boolean isCore(UUID factionId, String claimKey) { return manager != null && manager.isCore(factionId, claimKey); }
 
     /** §C11: true when the two factions are partners in one ACTIVE personal union (either order). */
-    public boolean isUnionPartner(UUID a, UUID b) { return manager.isUnionPartner(a, b); }
+    public boolean isUnionPartner(UUID a, UUID b) { return manager != null && manager.isUnionPartner(a, b); }
 
     /** §C11 union law: mutual defence between union partners is automatic — a standing relation. */
-    public boolean hasMutualDefense(UUID a, UUID b) { return manager.hasMutualDefense(a, b); }
+    public boolean hasMutualDefense(UUID a, UUID b) { return manager != null && manager.hasMutualDefense(a, b); }
 
     /** §C11 union law: a junior partner's separate war requires the sovereign's assent (recorded in Crown). */
-    public boolean canDeclareWarIndependently(UUID factionId) { return manager.canDeclareWarIndependently(factionId); }
+    public boolean canDeclareWarIndependently(UUID factionId) { return manager != null && manager.canDeclareWarIndependently(factionId); }
 
     // -------------------------------------- Phase 10 seam APIs (1.2.0)
     // The legitimacy append: the canonical name is recordLegitimacyEvent
@@ -116,32 +123,33 @@ public final class ArgutusCrown extends JavaPlugin {
     // door, not a score door; unknown classes are refused).
 
     public boolean recordLegitimacyEvent(UUID factionId, String eventClass, String context) {
-        return manager.recordLegitimacyEvent(factionId, eventClass, context);
+        return manager != null && manager.recordLegitimacyEvent(factionId, eventClass, context);
     }
 
     /** Delegating alias (Artifacts probes this name too). */
     public boolean appendLegitimacyEvent(UUID factionId, String eventClass, String context) {
-        return manager.recordLegitimacyEvent(factionId, eventClass, context);
+        return manager != null && manager.recordLegitimacyEvent(factionId, eventClass, context);
     }
 
     /** Delegating alias (Artifacts probes this name too). */
     public boolean recordCrownEvent(UUID factionId, String eventClass, String context) {
-        return manager.recordLegitimacyEvent(factionId, eventClass, context);
+        return manager != null && manager.recordLegitimacyEvent(factionId, eventClass, context);
     }
 
     /** Companies §18.8: consume one structured CROWN_EVENT line into the legitimacy ledger. */
-    public boolean consumeCrownEventLine(String line) { return manager.consumeCrownEventLine(line); }
+    public boolean consumeCrownEventLine(String line) { return manager != null && manager.consumeCrownEventLine(line); }
 
     /** Companies §18.8, direct form: a sovereign default as a priced ledger event. */
     public boolean recordSovereignDefault(UUID factionId, String detail) {
-        return manager.recordSovereignDefault(factionId, detail);
+        return manager != null && manager.recordSovereignDefault(factionId, detail);
     }
 
     /** §C12: the Frontier Bounty Fund balance (fee-fed only — R17). */
-    public double frontierBountyFund() { return manager.data().bountyFund; }
+    public double frontierBountyFund() { return manager == null ? 0 : manager.data().bountyFund; }
 
     /** §C12: active charters currently riding (all holders). */
     public int activeCharterCount() {
+        if (manager == null) return 0;
         int n = 0;
         for (var c : manager.data().charters)
             if ("ACTIVE".equals(c.state) && CrownManager.today() <= c.expiryDay) n++;
@@ -150,12 +158,14 @@ public final class ArgutusCrown extends JavaPlugin {
 
     /** Settling % of an occupied claim, or -1 when the claim is not under occupation. */
     public double occupationSettling(String claimKey) {
+        if (manager == null) return -1;
         var o = manager.data().occupationAt(claimKey);
         return o == null ? -1 : o.settling;
     }
 
     /** Tax-yield factor of a claim under occupation (1.0 when settled or unoccupied). */
     public double occupationTaxFactor(String claimKey) {
+        if (manager == null) return 1.0;
         var o = manager.data().occupationAt(claimKey);
         if (o == null) return 1.0;
         return OccupationMath.taxFactor(o.settling, getConfig().getDouble("occupation.tax-floor", 0.4));

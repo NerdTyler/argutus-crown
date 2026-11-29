@@ -293,7 +293,7 @@ public final class CharterEngine {
     // ---------------------------------------------------------- discoveries (§C12.3)
 
     private void registerVeto(CharterRec c, DiscoveryRec d) {
-        long windowEnds = (d.day + cfgI("charters.refusal-window-days", 3) + 1) * DAY_MS - 1;
+        long windowEnds = com.argutus.crown.logic.DayMath.endOfDayMillis(d.day + cfgI("charters.refusal-window-days", 3));
         m.factions().registerDiscovery(d.claimKey,
                 "PLAYER".equals(c.holderKind) ? null : c.holderFaction,
                 "PLAYER".equals(c.holderKind) ? c.holderPlayer : null,
@@ -307,7 +307,7 @@ public final class CharterEngine {
             if (!CharterMath.charterActive(c.state, today(), c.expiryDay)) continue;
             m.factions().setCharterActive(c.id, true);
             for (DiscoveryRec d : m.data().discoveriesOf(c.id)) {
-                long windowEnds = (d.day + cfgI("charters.refusal-window-days", 3) + 1) * DAY_MS - 1;
+                long windowEnds = com.argutus.crown.logic.DayMath.endOfDayMillis(d.day + cfgI("charters.refusal-window-days", 3));
                 if (System.currentTimeMillis() <= windowEnds) registerVeto(c, d);
             }
         }

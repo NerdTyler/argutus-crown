@@ -921,3 +921,44 @@ NAMED APPROXIMATIONS / REMAINDERS:
   seam); the charter's exploitation holder is the company, read
   through those people.
 - A4 QC3 hybrid runtime proof (above) lands at deploy.
+
+---
+
+## CHANGELOG — 1.2.1 / 1.2.1-hybrid1 (2026-11-28 audit-fix sweep)
+
+Fixes from `~/workspace/argutus-audit-2026-11-28.md`; no locked design
+number or mechanic changed; by-design mission rewards (flagged faucet)
+untouched; CharterEngine rebate-ordering nit left as audited (loss, not mint).
+
+- **HIGH-1 (hooks):** every Crown hook now follows the NPCs 1.4.2
+  RetryableHook discipline — transients (target absent / not enabled /
+  manager null) NEVER latch, resolution re-attempts at use time, only
+  genuine reflective failures against an enabled target hard-cache.
+  Applies to FactionsHook main seam, `resolveVeto()` (§C11 war-assent +
+  §C12 charter vetoes), `resolveConstitution()`, CoreHook, FaithHook
+  (+ temple sub-seam), NpcsHook (+ dynasty / UnionMath / espionage
+  sub-seams), SiblingHooks Blockades/Letters/Artifacts (null-seams
+  included), and BlueMapHook (plugin absence now transient like its
+  existing API-not-ready retry branch). A new HookRetryDriver
+  (300 ticks / 40 attempts, config `hooks.retry-*`) guarantees a later
+  caller; a late Factions/veto connect re-runs veto registration and
+  the deferred catch-up baseline. Enable-path `available()` calls can
+  no longer poison state.
+- **HIGH-3:** `catchUp()` sets `catchUpDone` ONLY after the
+  hook-dependent baseline actually ran; a dead Factions hook leaves it
+  false and retries on a later boot / late connect.
+- **HIGH-4:** every published API method on `ArgutusCrown`
+  null-guards `manager` (degrade to 0/false/empty/-1/1.0), matching
+  ArgutusArtifacts/ArgutusJustice.
+- **MED-7:** the daily watermark is stamped inside `runDaily()` only
+  after the cycle body succeeds; the body is exception-safe (log,
+  don't mark done) and a dead Factions hook defers the day instead of
+  skipping it permanently.
+- **MED-8:** `CrownStore.save()` writes a temp file + atomic rename.
+- **MED-14:** `today()` is now the America/Detroit day with the 04:00
+  reset the scheduler uses (`logic/DayMath`, also used for
+  millis→day conversions and charter veto-window ends) — no more
+  19:00–20:00 Detroit roll for charter expiry / term days.
+- **LOW-13:** class javadoc version corrected to 1.2.1.
+- Tests: 98 → 114 per variant (HookRetryMath, DayMath,
+  CrownStoreAtomic added); both variants green.

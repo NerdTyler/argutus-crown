@@ -401,7 +401,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                             + manager.warAssentExpiry(u.junior) + ", UK " + (manager.unitedKingdomUnlocked(u) ? "UNLOCKED" : "locked"));
                 }
             }
-            case "daily" -> { manager.runDaily(); sender.sendMessage("§a[Crown] Daily cycle run."); }
+            case "daily" -> { boolean ran = manager.runDaily(); sender.sendMessage(ran ? "§a[Crown] Daily cycle run." : "§e[Crown] Daily cycle deferred/failed - day not marked done, it will retry."); }
             case "charters" -> {
                 var d = manager.data();
                 sender.sendMessage("§6[Crown] Frontier Bounty Fund: " + (int) d.bountyFund

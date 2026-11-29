@@ -33,7 +33,7 @@ import java.util.logging.Logger;
  *   method scoreFor(String pairKey, UUID factionId)
  *   TreasuryLedger: balance(), deposit(double), withdraw(double)
  */
-public final class FactionsHook {
+public final class FactionsHook implements RetryableHook {
 
     public record FactionInfo(UUID id, String name, String governmentId, UUID leader,
                               double treasuryBalance, Set<String> claims, Map<String, Long> claimTimes,
@@ -50,7 +50,8 @@ public final class FactionsHook {
     }
 
     private final Logger logger;
-    private boolean resolved, ok;
+    private boolean resolved, ok, hardFailed;
+    private boolean transientLogged;
     private Object manager;
     private Method factionOfMethod, byIdMethod, allFactionsMethod, warsMethod, relationMethod, saveMethod;
     private Method fId, fName, fGov, fLeader, fClaims, fClaimTimes, fTreasury, fMembers, fCreatedAt;
@@ -63,17 +64,26 @@ public final class FactionsHook {
 
     public FactionsHook(Logger logger) { this.logger = logger; }
 
+    // 1.2.1 (HIGH-1, sharpest teeth): transients (plugin absent / not
+    // yet enabled / manager still null) are NEVER latched - resolution
+    // is re-attempted at every use; only a genuine reflective failure
+    // against an enabled, manager-bearing target hard-caches.
     private boolean resolve() {
         if (resolved) return ok;
-        resolved = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
-            if (plugin == null) {
-                logger.warning("ArgutusFactions not present - ArgutusCrown runs as a data-only shell "
-                        + "(no factions to attach subjects/claims/exhaustion to).");
+            if (plugin == null || !plugin.isEnabled()) {
+                if (!transientLogged) { transientLogged = true;
+                    logger.warning("ArgutusFactions not present/enabled yet - ArgutusCrown retries the hook at use time "
+                            + "(data-only shell until it connects)."); }
                 return false;
             }
             manager = plugin.getClass().getMethod("manager").invoke(plugin);
+            if (manager == null) {
+                if (!transientLogged) { transientLogged = true;
+                    logger.warning("ArgutusFactions manager not built yet - ArgutusCrown retries the hook at use time."); }
+                return false;
+            }
             Class<?> mgr = manager.getClass();
             factionOfMethod = mgr.getMethod("factionOf", UUID.class);
             byIdMethod = mgr.getMethod("byId", UUID.class);
@@ -104,17 +114,21 @@ public final class FactionsHook {
             warEndedAt = warClass.getField("endedAt");
             Class<?> memberDataClass = Class.forName("com.argutus.factions.model.Faction$MemberData");
             memberRankField = memberDataClass.getField("rank");
-            ok = true;
+            ok = true; resolved = true;
             logger.info("ArgutusFactions hooked - Crown grand-strategy layer live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
             logger.warning("ArgutusFactions hook failed (" + e.getMessage() + ") - Crown runs as a data-only shell.");
-            ok = false;
+            ok = false; resolved = true; hardFailed = true;
             return false;
         }
     }
 
     public boolean available() { return resolve(); }
+    @Override public String hookName() { return "ArgutusFactions"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return hardFailed; }
 
     // ------------------------------------------------------------------
     // Phase 10 veto seam (Factions 1.6.0, PUBLISHED contract — Crown
@@ -138,14 +152,24 @@ public final class FactionsHook {
     private Method vRegisterDiscovery, vSetCharterActive, vReleaseClaimVeto, vActiveClaimVeto;
     private Method vRegisterWarVeto, vUnregisterWarVeto, vWarVetoReason;
     private Object warVetoProxy;
-    private boolean vetoTried, vetoOk;
+    private boolean vetoTried, vetoOk, vetoHardFailed;
+    private boolean vetoTransientLogged;
 
+    // 1.2.1 (HIGH-1): the veto seam follows the same discipline as the
+    // main seam - absent / not-enabled NEVER latches, so a late Factions
+    // connect re-runs veto resolution (and CrownManager re-registers the
+    // war veto + charter vetoes on late connect). Only a genuine
+    // signature failure against an enabled Factions hard-caches.
     private boolean resolveVeto() {
         if (vetoTried) return vetoOk;
-        vetoTried = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusFactions");
-            if (plugin == null) return false;
+            if (plugin == null || !plugin.isEnabled()) {
+                if (!vetoTransientLogged) { vetoTransientLogged = true;
+                    logger.info("Factions veto seam: Factions not present/enabled yet - veto resolution retries at use time."); }
+                return false;
+            }
+            vetoTried = true;
             factionsPlugin = plugin;
             Class<?> pc = plugin.getClass();
             vRegisterDiscovery = pc.getMethod("registerDiscovery", String.class, UUID.class, UUID.class, String.class, long.class);
@@ -162,12 +186,22 @@ public final class FactionsHook {
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
             logger.warning("Factions veto seam unavailable (" + e.getMessage() + ") - charter vetoes degrade to Crown-side records only.");
-            vetoOk = false;
+            vetoOk = false; vetoHardFailed = true;
             return false;
         }
     }
 
     public boolean vetoAvailable() { return resolveVeto(); }
+
+    /** RetryableHook adapter over the veto seam, for the retry driver. */
+    public RetryableHook vetoHook() {
+        return new RetryableHook() {
+            @Override public String hookName() { return "ArgutusFactions veto seam"; }
+            @Override public boolean attemptConnect() { return vetoAvailable(); }
+            @Override public boolean isConnected() { return vetoTried && vetoOk; }
+            @Override public boolean isHardFailed() { return vetoHardFailed; }
+        };
+    }
 
     /** Register one discovered structure's first-refusal veto with Factions (windowEndsAt <= 0 -> Factions' default window). */
     public void registerDiscovery(String claimKey, UUID holderFactionId, UUID holderPlayerId, String charterId, long windowEndsAt) {
@@ -413,11 +447,13 @@ public final class FactionsHook {
 
     private Method fConstitution, cAmendments, cArchived, cSnapshot, cGovernment, cDocKind;
     private Method aArticle, aVia, aAt;
-    private boolean constitutionTried;
+    private boolean constitutionTried, constitutionHardFailed;
 
+    // 1.2.1: only SUCCESS or a genuine signature failure latches; a
+    // transient invoke failure (faction/constitution mid-build) is
+    // retried on the next read.
     private boolean resolveConstitution(Object faction) {
         if (constitutionTried) return fConstitution != null;
-        constitutionTried = true;
         try {
             Class<?> factionClass = Class.forName("com.argutus.factions.model.Faction");
             fConstitution = factionClass.getMethod("constitution");
@@ -435,9 +471,17 @@ public final class FactionsHook {
                 aVia = a.getClass().getMethod("via");
                 aAt = a.getClass().getMethod("at");
             }
+            constitutionTried = true;
             return true;
-        } catch (ReflectiveOperationException | RuntimeException e) {
+        } catch (NoSuchMethodException | ClassNotFoundException e) {
+            // Genuine: this Factions build has no constitution seam.
             logger.info("Factions constitution seam unavailable (" + e.getMessage() + ") - union strain reads no constitution signals.");
+            fConstitution = null; constitutionTried = true; constitutionHardFailed = true;
+            return false;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            // Transient (e.g. invoke against a still-building faction):
+            // do NOT latch - the next read retries.
+            logger.info("Factions constitution seam not ready (" + e.getMessage() + ") - will retry on next read.");
             fConstitution = null;
             return false;
         }

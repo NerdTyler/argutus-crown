@@ -23,7 +23,7 @@ import java.util.logging.Logger;
  * If the BlueMap API shape differs or BlueMap is absent, the hook disables
  * itself with a single warning and the rest of the plugin is unaffected.
  */
-public final class BlueMapHook {
+public final class BlueMapHook implements RetryableHook {
 
     /** One POI marker: stable id, display label, and position (y used as given). */
     public record MarkerSpec(String id, String label, double x, double y, double z) {}
@@ -41,7 +41,8 @@ public final class BlueMapHook {
 
     private final Logger logger;
     private boolean resolved;
-    private boolean ok;
+    private boolean ok, hardFailed;
+    private boolean transientLogged;
     private Object blueMapApi;
     private Method getWorldsMethod;
     private Method worldGetMapsMethod;
@@ -73,13 +74,17 @@ public final class BlueMapHook {
         if (resolved) {
             return ok;
         }
-        resolved = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("BlueMap");
-            if (plugin == null) {
-                logger.info("BlueMap not present - Crown map layers off.");
+            // 1.2.1 (HIGH-1): absent / not-yet-enabled is TRANSIENT and
+            // never latches (the existing API-not-ready branch below
+            // already had this discipline; plugin absence now does too).
+            if (plugin == null || !plugin.isEnabled()) {
+                if (!transientLogged) { transientLogged = true;
+                    logger.info("BlueMap not present/enabled yet - Crown map layers retry on refresh."); }
                 return false;
             }
+            resolved = true;
             Class<?> apiClass = Class.forName("de.bluecolored.bluemap.api.BlueMapAPI");
             Method getInstance = apiClass.getMethod("getInstance");
             Object optional = getInstance.invoke(null);
@@ -107,7 +112,7 @@ public final class BlueMapHook {
             return true;
         } catch (ReflectiveOperationException e) {
             logger.warning("BlueMap hook failed (" + e.getMessage() + ") - Crown map layers off.");
-            ok = false;
+            ok = false; hardFailed = true;
             return false;
         }
     }
@@ -115,6 +120,10 @@ public final class BlueMapHook {
     public boolean available() {
         return resolve();
     }
+    @Override public String hookName() { return "BlueMap"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return hardFailed; }
 
     /**
      * Rebuild Crown's marker sets from the given per-mode specs. Main thread
@@ -155,7 +164,7 @@ public final class BlueMapHook {
             }
         } catch (ReflectiveOperationException e) {
             logger.warning("BlueMap layer refresh failed (" + e.getMessage() + ") - disabling layers.");
-            ok = false;
+            ok = false; hardFailed = true;
         }
     }
 
@@ -275,7 +284,7 @@ public final class BlueMapHook {
             }
         } catch (ReflectiveOperationException e) {
             logger.warning("BlueMap territory refresh failed (" + e.getMessage() + ") - disabling layers.");
-            ok = false;
+            ok = false; hardFailed = true;
         }
     }
 

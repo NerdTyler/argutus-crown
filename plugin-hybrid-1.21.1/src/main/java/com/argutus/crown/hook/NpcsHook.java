@@ -17,10 +17,11 @@ import java.util.logging.Logger;
  * it for citizen counts (mission conditions, subject strength) only;
  * without NPCs those inputs read as 0 and everything else still works.
  */
-public final class NpcsHook {
+public final class NpcsHook implements RetryableHook {
 
     private final Logger logger;
-    private boolean resolved, ok;
+    private boolean resolved, ok, hardFailed;
+    private boolean transientLogged;
     private Object manager;
     private Method recordsMethod;
     private Method rKind, rOwnerType, rOwnerId, rState;
@@ -34,13 +35,15 @@ public final class NpcsHook {
 
     public NpcsHook(Logger logger) { this.logger = logger; }
 
+    // 1.2.1 (HIGH-1): transients (absent / not enabled / manager null)
+    // never latch; genuine reflective failures hard-cache.
     private boolean resolve() {
         if (resolved) return ok;
-        resolved = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusNpcs");
-            if (plugin == null) {
-                logger.info("ArgutusNpcs not present - Crown citizen counts read as 0.");
+            if (plugin == null || !plugin.isEnabled()) {
+                if (!transientLogged) { transientLogged = true;
+                    logger.info("ArgutusNpcs not present/enabled yet - Crown citizen counts retry at use time."); }
                 return false;
             }
             try { manager = plugin.getClass().getMethod("manager").invoke(plugin); }
@@ -50,11 +53,16 @@ public final class NpcsHook {
                 f.setAccessible(true);
                 manager = f.get(plugin);
             }
+            if (manager == null) { // enabled but still building its manager: transient
+                if (!transientLogged) { transientLogged = true;
+                    logger.info("ArgutusNpcs manager not built yet - Crown citizen counts retry at use time."); }
+                return false;
+            }
             recordsMethod = manager.getClass().getMethod("records");
             Object probe = recordsMethod.invoke(manager);
             if (!(probe instanceof Collection<?> col) || col.isEmpty()) {
                 // Class shape unknown until a record exists; resolve record methods lazily.
-                ok = true;
+                ok = true; resolved = true;
                 logger.info("ArgutusNpcs hooked (no citizen records yet).");
                 return true;
             }
@@ -64,17 +72,21 @@ public final class NpcsHook {
             rOwnerType = recClass.getMethod("ownerType");
             rOwnerId = recClass.getMethod("ownerId");
             try { rState = recClass.getMethod("state"); } catch (NoSuchMethodException ignored) { rState = null; }
-            ok = true;
+            ok = true; resolved = true;
             logger.info("ArgutusNpcs hooked - citizen counts live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
             logger.warning("ArgutusNpcs hook failed (" + e.getMessage() + ") - citizen counts read as 0.");
-            ok = false;
+            ok = false; resolved = true; hardFailed = true;
             return false;
         }
     }
 
     public boolean available() { return resolve(); }
+    @Override public String hookName() { return "ArgutusNpcs"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return hardFailed; }
 
     /** Alive CITIZEN records per owning faction (ownerType FACTION). */
     public Map<UUID, Integer> citizensPerFaction() {
@@ -179,10 +191,11 @@ public final class NpcsHook {
 
     private boolean resolveUnionMath() {
         if (unionMathTried) return umTrigger != null;
-        unionMathTried = true;
         try {
             Plugin plugin = Bukkit.getPluginManager().getPlugin("ArgutusNpcs");
-            if (plugin == null) return false;
+            // 1.2.1: absent / not-yet-enabled is transient - never latch it.
+            if (plugin == null || !plugin.isEnabled()) return false;
+            unionMathTried = true;
             Class<?> um = Class.forName("com.argutus.npcs.logic.UnionMath", true, plugin.getClass().getClassLoader());
             umTrigger = um.getMethod("unionTrigger", String.class, String.class);
             umJunior = um.getMethod("juniorPartner", String.class, int.class, String.class, int.class);

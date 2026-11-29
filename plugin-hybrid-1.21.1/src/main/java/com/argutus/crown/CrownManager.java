@@ -5,7 +5,10 @@ import com.argutus.crown.hook.FactionsHook;
 import com.argutus.crown.hook.FaithHook;
 import com.argutus.crown.hook.NpcsHook;
 import com.argutus.crown.hook.SiblingHooks;
+import com.argutus.crown.hook.HookRetryDriver;
+import com.argutus.crown.hook.RetryableHook;
 import com.argutus.crown.logic.ClaimMath;
+import com.argutus.crown.logic.DayMath;
 import com.argutus.crown.logic.CoalitionMath;
 import com.argutus.crown.logic.CoreMath;
 import com.argutus.crown.logic.ExhaustionMath;
@@ -71,6 +74,7 @@ public final class CrownManager {
     private final CharterEngine charters;
     private CrownStore store;
     private CrownData data;
+    private HookRetryDriver hookDriver;
 
     // Transient (never persisted): United Kingdom double-confirmation window.
     private final Map<UUID, Long> unitePending = new HashMap<>(); // seniorId -> epoch day proposed
@@ -91,9 +95,29 @@ public final class CrownManager {
         store = new CrownStore(plugin.getDataFolder());
         data = store.load();
         if (!data.catchUpDone) catchUp();
-        // §C11 R1 enforcement + §C12 R15 vetoes, install-order independent:
-        // register Crown's war-assent veto and re-register every live
-        // discovery veto with Factions (its registry is in-memory).
+        registerVetoes();
+        refreshMapModes();
+        // 1.2.1 (HIGH-1): the retry driver is the guaranteed later
+        // caller for every hook - a target that finishes enabling
+        // seconds/minutes after Crown now still connects, and a late
+        // Factions/veto connect re-runs the deferred enable-time work
+        // (catch-up baseline + veto registration) below.
+        java.util.List<RetryableHook> hooks = new java.util.ArrayList<>();
+        hooks.add(factions); hooks.add(factions.vetoHook());
+        hooks.add(npcs); hooks.add(faith); hooks.add(core); hooks.add(blueMap);
+        hooks.add(siblings.blockadesHook()); hooks.add(siblings.lettersHook()); hooks.add(siblings.artifactsHook());
+        hookDriver = new HookRetryDriver(plugin, hooks,
+                Math.max(1, cfgI("hooks.retry-interval-ticks", 300)),
+                Math.max(1, cfgI("hooks.retry-max-attempts", 40)),
+                this::onHookLateConnect);
+        hookDriver.start(100L);
+    }
+
+    /** §C11 R1 enforcement + §C12 R15 vetoes, install-order independent:
+     *  register Crown's war-assent veto and re-register every live
+     *  discovery veto with Factions (its registry is in-memory).
+     *  Idempotent - safe to re-run when the hook late-connects. */
+    public void registerVetoes() {
         factions.registerWarVeto((declarer, target) -> {
             if (canDeclareWarIndependently(declarer)) return null;
             UnionRec u = data.unionInvolving(declarer);
@@ -102,10 +126,20 @@ public final class CrownManager {
                     + " and holds no sovereign's assent for a separate war (§C11).";
         });
         charters.reregisterVetoes();
-        refreshMapModes();
     }
 
-    public void disable() { save(); }
+    /** Retry-driver late-connect callback: deferred enable-time work re-runs. */
+    private void onHookLateConnect(String hookName) {
+        if (hookName.startsWith("ArgutusFactions")) {
+            if (!data.catchUpDone) catchUp();
+            registerVetoes();
+        }
+    }
+
+    public void disable() {
+        if (hookDriver != null) hookDriver.stop();
+        save();
+    }
 
     public void save() {
         try { store.save(data); }
@@ -125,7 +159,9 @@ public final class CrownManager {
     double cfgOf(String path, double def) { return cfg(path, def); }
     int cfgIOf(String path, int def) { return cfgI(path, def); }
 
-    public static long today() { return System.currentTimeMillis() / 86_400_000L; }
+    /** 1.2.1 (MED-14): the Crown day is the Detroit day with the
+     *  04:00 reset the daily scheduler uses - NOT a UTC epoch-day. */
+    public static long today() { return DayMath.today(); }
 
     private double cfg(String path, double def) { return plugin.getConfig().getDouble(path, def); }
     private int cfgI(String path, int def) { return plugin.getConfig().getInt(path, def); }
@@ -137,7 +173,14 @@ public final class CrownManager {
     // assigned by government.
     // ------------------------------------------------------------------
     private void catchUp() {
-        if (!factions.available()) { data.catchUpDone = true; save(); return; }
+        // 1.2.1 (HIGH-3): catchUpDone is set ONLY after the hook-dependent
+        // work actually ran. A dead Factions hook leaves it false and the
+        // baseline is retried on a later boot / late connect.
+        if (!factions.available()) {
+            plugin.getLogger().warning("ArgutusCrown catch-up deferred: ArgutusFactions unavailable - "
+                    + "baseline will run when the hook connects (catchUpDone stays false).");
+            return;
+        }
         long now = today();
         for (FactionsHook.FactionInfo f : factions.allFactions()) {
             for (String key : f.claims()) data.lastOwner.put(key, f.id().toString());
@@ -223,8 +266,10 @@ public final class CrownManager {
                 LocalTime reset = LocalTime.parse(plugin.getConfig().getString("daily-reset-time", "04:00"));
                 var now = java.time.ZonedDateTime.now(zone);
                 String todayStr = LocalDate.now(zone).toString();
+                // 1.2.1 (MED-7): the watermark is stamped INSIDE
+                // runDaily, only after the cycle body succeeds - never
+                // before the work.
                 if (!todayStr.equals(data.lastDailyDate) && !now.toLocalTime().isBefore(reset)) {
-                    data.lastDailyDate = todayStr;
                     runDaily();
                 }
             } catch (Exception e) {
@@ -236,8 +281,28 @@ public final class CrownManager {
     // ------------------------------------------------------------------
     // THE DAILY CYCLE
     // ------------------------------------------------------------------
-    public void runDaily() {
-        if (!factions.available()) { save(); return; }
+    /**
+     * Runs the daily cycle. Returns true only when the body actually
+     * ran to completion; the {@code lastDailyDate} watermark is stamped
+     * (and saved) ONLY on success (1.2.1, MED-7) - a dead Factions hook
+     * or an exception mid-cycle leaves the day unmarked so it retries
+     * on the next minute-check / boot instead of being skipped forever.
+     */
+    public boolean runDaily() {
+        if (!factions.available()) {
+            plugin.getLogger().warning("ArgutusCrown daily cycle deferred: ArgutusFactions unavailable (day NOT marked done).");
+            return false;
+        }
+        try {
+            return runDailyBody();
+        } catch (Exception e) {
+            plugin.getLogger().warning("ArgutusCrown daily cycle FAILED (" + e.getMessage()
+                    + ") - day NOT marked done; it will retry.");
+            return false;
+        }
+    }
+
+    private boolean runDailyBody() {
         long now = today();
         List<FactionsHook.FactionInfo> all = factions.allFactions();
         Map<UUID, FactionsHook.FactionInfo> byId = new HashMap<>();
@@ -258,8 +323,12 @@ public final class CrownManager {
         double decay = cfg("infamy.decay-per-day", 0.5);
         data.infamy.replaceAll((k, v) -> Math.max(0, v - decay));
         refreshMapModes();
+        // Watermark LAST: the day counts as done only now that the body succeeded.
+        ZoneId zone = ZoneId.of(plugin.getConfig().getString("timezone", "America/Detroit"));
+        data.lastDailyDate = LocalDate.now(zone).toString();
         save();
         plugin.getLogger().info("ArgutusCrown daily cycle complete (day " + now + ").");
+        return true;
     }
 
     // ---- ownership observation: occupations are born here, silently ----
@@ -350,10 +419,10 @@ public final class CrownManager {
             for (String key : f.claims()) {
                 Long since = f.claimTimes().get(key);
                 if (since == null) continue;
-                long heldDays = (now - since) / 86_400_000L;
+                long heldDays = now - DayMath.epochDayOfMillis(since);
                 double share = f.compositionShare();
                 if (CoreMath.isCore(heldDays, share, coreDays, coreShare))
-                    cores.add(f.id() + "|" + key + "|" + (since / 86_400_000L) + "|" + share);
+                    cores.add(f.id() + "|" + key + "|" + DayMath.epochDayOfMillis(since) + "|" + share);
             }
         }
         data.cores.clear();
@@ -370,7 +439,7 @@ public final class CrownManager {
             String pair = pairKey(w.a(), w.b());
             livePairs.add(pair);
             liveScores.put(pair, new double[]{w.scoreFor(w.a()), w.scoreFor(w.b())});
-            long warStartDay = w.since() / 86_400_000L;
+            long warStartDay = DayMath.epochDayOfMillis(w.since());
             accrueExhaustion(w.a(), w.b(), warStartDay, now);
             accrueExhaustion(w.b(), w.a(), warStartDay, now);
         }
@@ -635,7 +704,7 @@ public final class CrownManager {
             if (w.a().equals(rec.subject)) enemy = w.b();
             else if (w.b().equals(rec.subject)) enemy = w.a();
             if (enemy == null || enemy.equals(rec.overlord)) continue;
-            long warDay = w.since() / 86_400_000L;
+            long warDay = DayMath.epochDayOfMillis(w.since());
             if (now - warDay < 3) continue; // the overlord gets time to answer the call
             if (factions.atWarBetween(rec.overlord, enemy)) continue; // call answered
             String marker = "(war day " + warDay + ")";
@@ -861,7 +930,7 @@ public final class CrownManager {
         s.put("CORES", (double) cores);
         s.put("LEGITIMACY", legitimacy(f.id()));
         s.put("PRESTIGE", prestigeOf(f.id()));
-        s.put("AGE_DAYS", (double) Math.max(0, today() - f.createdAt() / 86_400_000L));
+        s.put("AGE_DAYS", (double) Math.max(0, today() - DayMath.epochDayOfMillis(f.createdAt())));
         return s;
     }
 

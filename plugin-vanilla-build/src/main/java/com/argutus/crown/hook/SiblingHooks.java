@@ -29,39 +29,63 @@ import java.util.logging.Logger;
 public final class SiblingHooks {
     private final Logger logger;
 
-    private boolean blockadesTried;
+    // 1.2.1 (HIGH-1): per-seam discipline - *Tried latches ONLY on
+    // success or a genuine failure against an enabled target;
+    // absent / not-enabled / manager-null (null-seams included) never
+    // latch and are re-attempted at use time / by the retry driver.
+    private boolean blockadesTried, blockadesFailed;
     private Object blockadesPlugin;
     private Method blockadePressureMethod;
 
-    private boolean lettersTried;
+    private boolean lettersTried, lettersFailed;
     private Object lettersPlugin, lettersManager, lettersData;
     private Method declarationBonusMethod;
 
-    private boolean artifactsTried;
+    private boolean artifactsTried, artifactsFailed;
     private Object artifactsManager;
     private Method fireCrownEventMethod;
+
+    // ------------------------------------------------ RetryableHook seam adapters (driver)
+    private RetryableHook seam(String name, java.util.function.BooleanSupplier attempt,
+                               java.util.function.BooleanSupplier connected,
+                               java.util.function.BooleanSupplier failed) {
+        return new RetryableHook() {
+            @Override public String hookName() { return name; }
+            @Override public boolean attemptConnect() { return attempt.getAsBoolean(); }
+            @Override public boolean isConnected() { return connected.getAsBoolean(); }
+            @Override public boolean isHardFailed() { return failed.getAsBoolean(); }
+        };
+    }
+    public RetryableHook blockadesHook() { return seam("ArgutusBlockades", this::ensureBlockades, () -> blockadePressureMethod != null, () -> blockadesFailed); }
+    public RetryableHook lettersHook() { return seam("ArgutusLetters", this::ensureLetters, () -> declarationBonusMethod != null && lettersData != null, () -> lettersFailed); }
+    public RetryableHook artifactsHook() { return seam("ArgutusArtifacts", this::ensureArtifacts, () -> fireCrownEventMethod != null, () -> artifactsFailed); }
 
     public SiblingHooks(Logger logger) { this.logger = logger; }
 
     // ---------------------------------------------------------- Blockades
 
+    /** Probe the Blockades seam; true when connected. Transients never latch. */
+    public boolean ensureBlockades() {
+        if (blockadesTried) return blockadePressureMethod != null;
+        try {
+            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusBlockades");
+            if (p == null || !p.isEnabled()) return false; // transient: retry later
+            blockadesTried = true;
+            blockadePressureMethod = p.getClass().getMethod("blockadePressureOf", String.class);
+            blockadesPlugin = p;
+            logger.info("ArgutusBlockades hooked - the exhaustion blockade term is live (§B6).");
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            blockadesTried = true; blockadesFailed = true;
+            logger.info("ArgutusBlockades pressure seam unavailable (" + e.getMessage() + ") - blockade term reads 0.");
+            return false;
+        }
+    }
+
     /** Blockade pressure on a faction, 0..1. Absent plugin / no data / any failure = 0 (accrual never breaks). */
     public double blockadePressureOf(UUID factionId) {
         if (factionId == null) return 0;
-        if (!blockadesTried) {
-            blockadesTried = true;
-            try {
-                Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusBlockades");
-                if (p != null) {
-                    blockadePressureMethod = p.getClass().getMethod("blockadePressureOf", String.class);
-                    blockadesPlugin = p;
-                    logger.info("ArgutusBlockades hooked - the exhaustion blockade term is live (§B6).");
-                }
-            } catch (ReflectiveOperationException | RuntimeException e) {
-                logger.info("ArgutusBlockades pressure seam unavailable (" + e.getMessage() + ") - blockade term reads 0.");
-            }
-        }
-        if (blockadePressureMethod == null) return 0;
+        if (!ensureBlockades()) return 0;
         try {
             Object v = blockadePressureMethod.invoke(blockadesPlugin, factionId.toString());
             if (v instanceof Number n) {
@@ -82,29 +106,37 @@ public final class SiblingHooks {
      */
     public ExhaustionMath.DeclarationVerdict declarationVerdictFor(UUID declarer, UUID defender) {
         if (declarer == null || defender == null) return ExhaustionMath.DeclarationVerdict.EMPTY;
-        if (!lettersTried) {
-            lettersTried = true;
-            try {
-                Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusLetters");
-                if (p != null) {
-                    declarationBonusMethod = p.getClass().getMethod("declarationBonus", String.class);
-                    lettersPlugin = p;
-                    lettersManager = p.getClass().getMethod("manager").invoke(p);
-                    lettersData = lettersManager.getClass().getMethod("data").invoke(lettersManager);
-                    logger.info("ArgutusLetters hooked - Crown consumes declarationBonus verdicts (§L7.2).");
-                }
-            } catch (ReflectiveOperationException | RuntimeException e) {
-                logger.info("ArgutusLetters verdict seam unavailable (" + e.getMessage() + ") - no declaration modifier.");
-                declarationBonusMethod = null;
-            }
-        }
-        if (declarationBonusMethod == null || lettersData == null) return ExhaustionMath.DeclarationVerdict.EMPTY;
+        if (!ensureLetters()) return ExhaustionMath.DeclarationVerdict.EMPTY;
         try {
             String letterId = findDeclarationLetter(declarer, defender);
             if (letterId == null) return ExhaustionMath.DeclarationVerdict.EMPTY;
             Object v = declarationBonusMethod.invoke(lettersPlugin, letterId);
             return ExhaustionMath.parseDeclarationBonus(v == null ? null : String.valueOf(v));
         } catch (ReflectiveOperationException | RuntimeException e) { return ExhaustionMath.DeclarationVerdict.EMPTY; }
+    }
+
+    /** Probe the Letters seam; true when connected. Absent / not-enabled /
+     *  manager-null / data-null are transients and never latch (null-seam). */
+    public boolean ensureLetters() {
+        if (lettersTried) return declarationBonusMethod != null && lettersData != null;
+        try {
+            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusLetters");
+            if (p == null || !p.isEnabled()) return false; // transient
+            declarationBonusMethod = p.getClass().getMethod("declarationBonus", String.class);
+            lettersPlugin = p;
+            lettersManager = p.getClass().getMethod("manager").invoke(p);
+            if (lettersManager == null) { declarationBonusMethod = null; return false; } // transient null-seam
+            lettersData = lettersManager.getClass().getMethod("data").invoke(lettersManager);
+            if (lettersData == null) { declarationBonusMethod = null; return false; } // transient null-seam
+            lettersTried = true;
+            logger.info("ArgutusLetters hooked - Crown consumes declarationBonus verdicts (§L7.2).");
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            lettersTried = true; lettersFailed = true;
+            logger.info("ArgutusLetters verdict seam unavailable (" + e.getMessage() + ") - no declaration modifier.");
+            declarationBonusMethod = null;
+            return false;
+        }
     }
 
     /** Find the delivered first-declaration letter for a war pair in Letters' records (tolerant field reads). */
@@ -138,25 +170,33 @@ public final class SiblingHooks {
      * enthroned with the new ruler. Tolerant: no Artifacts, no regalia,
      * or an unreadable store = nothing happens, silently.
      */
+    /** Probe the Artifacts seam; true when connected. Absent / not-enabled /
+     *  manager-null are transients and never latch (null-seam). */
+    public boolean ensureArtifacts() {
+        if (artifactsTried) return fireCrownEventMethod != null;
+        try {
+            Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusArtifacts");
+            if (p == null || !p.isEnabled()) return false; // transient
+            Object mgr = p.getClass().getMethod("manager").invoke(p);
+            if (mgr == null) return false; // transient null-seam
+            artifactsManager = mgr;
+            fireCrownEventMethod = artifactsManager.getClass().getMethod("fireCrownEvent",
+                    String.class, Class.forName("com.argutus.artifacts.model.ArtifactRec"),
+                    UUID.class, String.class);
+            artifactsTried = true;
+            logger.info("ArgutusArtifacts hooked - Crown successions call REGALIA_ENTHRONED.");
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            artifactsTried = true; artifactsFailed = true;
+            logger.info("ArgutusArtifacts enthronement seam unavailable (" + e.getMessage() + ").");
+            fireCrownEventMethod = null;
+            return false;
+        }
+    }
+
     public void notifyRegaliaEnthroned(UUID factionId, String context) {
         if (factionId == null) return;
-        if (!artifactsTried) {
-            artifactsTried = true;
-            try {
-                Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusArtifacts");
-                if (p != null) {
-                    artifactsManager = p.getClass().getMethod("manager").invoke(p);
-                    fireCrownEventMethod = artifactsManager.getClass().getMethod("fireCrownEvent",
-                            String.class, Class.forName("com.argutus.artifacts.model.ArtifactRec"),
-                            UUID.class, String.class);
-                    logger.info("ArgutusArtifacts hooked - Crown successions call REGALIA_ENTHRONED.");
-                }
-            } catch (ReflectiveOperationException | RuntimeException e) {
-                logger.info("ArgutusArtifacts enthronement seam unavailable (" + e.getMessage() + ").");
-                fireCrownEventMethod = null;
-            }
-        }
-        if (fireCrownEventMethod == null) return;
+        if (!ensureArtifacts()) return;
         try {
             Object data = artifactsManager.getClass().getMethod("data").invoke(artifactsManager);
             Object records = fieldValue(data, "artifacts");

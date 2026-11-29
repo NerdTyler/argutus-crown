@@ -19,12 +19,13 @@ import java.util.logging.Logger;
  * "world;x;y;z", holySite(), tier()). Without Faith, faith inputs read
  * as none and holy-site claims simply never generate.
  */
-public final class FaithHook {
+public final class FaithHook implements RetryableHook {
 
     public record HolySite(String religionId, UUID holderFaction, String claimKey, String tier) {}
 
     private final Logger logger;
-    private boolean resolved, ok;
+    private boolean resolved, ok, hardFailed;
+    private boolean transientLogged;
     private Object plugin;
     private Method stateFaithOf, majorityFaithOf, religionName, censurePressure;
     private Method managerMethod, managerData;
@@ -33,13 +34,14 @@ public final class FaithHook {
 
     public FaithHook(Logger logger) { this.logger = logger; }
 
+    // 1.2.1 (HIGH-1): transients never latch; genuine failures hard-cache.
     private boolean resolve() {
         if (resolved) return ok;
-        resolved = true;
         try {
             Plugin p = Bukkit.getPluginManager().getPlugin("ArgutusFaith");
-            if (p == null) {
-                logger.info("ArgutusFaith not present - Crown faith inputs (sanction, holy-site claims) are off.");
+            if (p == null || !p.isEnabled()) {
+                if (!transientLogged) { transientLogged = true;
+                    logger.info("ArgutusFaith not present/enabled yet - Crown faith inputs retry at use time."); }
                 return false;
             }
             plugin = p;
@@ -49,11 +51,16 @@ public final class FaithHook {
             religionName = pc.getMethod("religionName", String.class);
             censurePressure = pc.getMethod("censurePressure", UUID.class);
             // Temple registry via manager().data().temples (best effort; holy claims degrade without it).
+            // 1.2.1: a null manager/data here is a TRANSIENT (Faith still
+            // enabling) - the seam stays unresolved and allTemplesRaw()
+            // retries it at use time; it never poisons the main hook.
             try {
                 managerMethod = pc.getMethod("manager");
                 Object mgr = managerMethod.invoke(p);
+                if (mgr == null) throw new IllegalStateException("Faith manager not built yet");
                 managerData = mgr.getClass().getMethod("data");
                 Object data = managerData.invoke(mgr);
+                if (data == null) throw new IllegalStateException("Faith data not built yet");
                 dataTemples = data.getClass().getField("temples");
                 Object temples = dataTemples.get(data);
                 if (temples instanceof Map<?, ?> map && !map.isEmpty()) {
@@ -66,17 +73,21 @@ public final class FaithHook {
                     tTier = tc.getMethod("tier");
                 }
             } catch (ReflectiveOperationException | RuntimeException ignored) { /* holy-site claims degrade */ }
-            ok = true;
+            ok = true; resolved = true;
             logger.info("ArgutusFaith hooked - sanction + holy-site claims live.");
             return true;
         } catch (ReflectiveOperationException | RuntimeException e) {
             logger.warning("ArgutusFaith hook failed (" + e.getMessage() + ") - faith inputs off.");
-            ok = false;
+            ok = false; resolved = true; hardFailed = true;
             return false;
         }
     }
 
     public boolean available() { return resolve(); }
+    @Override public String hookName() { return "ArgutusFaith"; }
+    @Override public boolean attemptConnect() { return available(); }
+    @Override public boolean isConnected() { return resolved && ok; }
+    @Override public boolean isHardFailed() { return hardFailed; }
 
     public String stateFaithOf(UUID factionId) {
         if (!resolve() || factionId == null) return "";
@@ -116,6 +127,14 @@ public final class FaithHook {
         List<TempleRaw> out = new ArrayList<>();
         if (!resolve() || managerMethod == null) return out;
         try {
+            if (dataTemples == null) { // temple seam was transient at resolve time; retry it now
+                Object mgr0 = managerMethod.invoke(plugin);
+                if (mgr0 == null) return out;
+                if (managerData == null) managerData = mgr0.getClass().getMethod("data");
+                Object data0 = managerData.invoke(mgr0);
+                if (data0 == null) return out;
+                dataTemples = data0.getClass().getField("temples");
+            }
             if (tReligion == null) { // registry was empty at resolve time; try once more now
                 Object mgr = managerMethod.invoke(plugin);
                 Object data = managerData.invoke(mgr);

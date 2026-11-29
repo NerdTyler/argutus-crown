@@ -4,6 +4,8 @@ import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -38,11 +40,22 @@ public final class CrownStore {
         return CrownData.fromMap(m);
     }
 
+    /**
+     * 1.2.1 (MED-8): temp file + atomic rename - a crash/power-loss
+     * mid-save can no longer corrupt Crown's only copy of its dataset.
+     */
     public void save(CrownData d) throws IOException {
         YamlConfiguration y = new YamlConfiguration();
         Map<String, Object> m = d.toMap();
         for (Map.Entry<String, Object> e : m.entrySet()) y.set(e.getKey(), e.getValue());
         file.getParentFile().mkdirs();
-        y.save(file);
+        File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
+        y.save(tmp);
+        try {
+            Files.move(tmp.toPath(), file.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (java.nio.file.AtomicMoveNotSupportedException e) {
+            Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
+        }
     }
 }
