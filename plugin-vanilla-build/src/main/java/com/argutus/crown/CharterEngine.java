@@ -5,6 +5,7 @@ import com.argutus.crown.logic.CharterMath;
 import com.argutus.crown.model.CharterRec;
 import com.argutus.crown.model.ClaimRec;
 import com.argutus.crown.model.DiscoveryRec;
+import com.argutus.crown.model.SaleOfferRec;
 import net.milkbowl.vault.economy.Economy;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -101,10 +102,15 @@ public final class CharterEngine {
 
     /** Is this player on the holder's side of this charter (personal holder / faction member / company home-faction member or issuing officer)? */
     public boolean holderSide(Player p, CharterRec c) {
-        if (p == null || c == null) return false;
-        if (p.getUniqueId().equals(c.holderPlayer)) return true;
+        return p != null && holderSideUuid(p.getUniqueId(), c);
+    }
+
+    /** The holder-side test by key — acceptance of a sale offer judges the SELLER's standing after they may have logged off (1.2.8). */
+    public boolean holderSideUuid(UUID player, CharterRec c) {
+        if (player == null || c == null) return false;
+        if (player.equals(c.holderPlayer)) return true;
         if (c.holderFaction != null && m.factions().available()) {
-            var f = m.factions().factionOf(p.getUniqueId());
+            var f = m.factions().factionOf(player);
             if (f != null && f.id().equals(c.holderFaction)) return true;
         }
         return false;
@@ -213,11 +219,22 @@ public final class CharterEngine {
         CharterRec c = m.data().charterById(charterId);
         if (c == null) return "No such charter.";
         if ("VOIDED".equals(c.state) || "TRANSFERRED-OUT".equals(c.state)) return "That charter is gone; its rights ended with it.";
-        if (!holderSide(p, c) && !"PLAYER".equals(c.holderKind)) {
-            // faction/company charters renew by their leader/officer — holderSide already covers members; require leader for treasuries
-            if (c.holderFaction == null || !leaderOf(p, c.holderFaction)) return "That charter is not yours to renew.";
+        // 1.2.8 (shipped-code audit NEW-7): the gate now IS the rule
+        // the code always announced — "faction/company charters renew
+        // by their leader/officer". The old shape ran the leader check
+        // only for actors who were NOT holderSide, but every member of
+        // the holding faction IS holderSide, so any member could spend
+        // the faction treasury on a renewal. Personal charters renew
+        // by their holder; faction charters by the holding faction's
+        // leader; a directly-licensed company charter (no home
+        // faction) by the officer it was issued to.
+        if ("PLAYER".equals(c.holderKind)) {
+            if (!p.getUniqueId().equals(c.holderPlayer)) return "That charter is not yours to renew.";
+        } else if (c.holderFaction != null) {
+            if (!leaderOf(p, c.holderFaction)) return "Faction and company charters renew by their leader — that signature is not yours.";
+        } else if (!p.getUniqueId().equals(c.holderPlayer)) {
+            return "That charter is not yours to renew.";
         }
-        if ("PLAYER".equals(c.holderKind) && !p.getUniqueId().equals(c.holderPlayer)) return "That charter is not yours to renew.";
         long grace = cfgI("charters.grace-days", 3);
         if ("EXPIRED".equals(c.state) && today() > c.expiryDay + grace) return "The grace period has lapsed — that charter is history. Issue a new one.";
         var spec = classSpec(c.clazz);
@@ -234,41 +251,235 @@ public final class CharterEngine {
         return "Charter " + c.id + " renewed — fresh term until day " + c.expiryDay + ". Its discoveries ride on; its triumph is not re-counted.";
     }
 
-    /** Sell a live charter to a PLAYER (personal instrument transfer, §C12.2). Price is free between the parties. */
-    public String sellToPlayer(Player seller, String charterId, Player buyer, double price) {
+    /**
+     * The renewal charge for a charter, quoted at the point of action
+     * (1.2.6 GUI-flow fix, audit S3) — renew()'s own formula, read
+     * before the click instead of only inside its refusal. -1 when no
+     * such charter.
+     */
+    public double renewalQuote(String charterId) {
         CharterRec c = m.data().charterById(charterId);
-        if (c == null) return "No such charter.";
-        if (!"ACTIVE".equals(c.state) || today() > c.expiryDay) return "Only a live charter can be sold.";
-        if (!holderSide(seller, c)) return "That charter is not yours to sell.";
-        if (price < 0) return "Price cannot be negative.";
-        if (price > 0 && !chargePlayer(buyer.getUniqueId(), price)) return buyer.getName() + " cannot cover " + (int) price + ".";
-        if (price > 0 && !payPlayer(seller.getUniqueId(), price)) { payPlayer(buyer.getUniqueId(), price); return "The payment rail failed — nothing moved."; }
-        transferHolder(c, "PLAYER", buyer.getUniqueId(), null, "");
-        m.core().annals("CHARTER", "Charter " + c.id + " is sold to " + buyer.getName()
-                + " — holder and remaining term transfer; the Annals keep the finders' names.");
-        m.save();
-        return "Charter " + c.id + " sold to " + buyer.getName() + ". Discoveries already recorded stay credited to their finders; the rights ride with the instrument.";
+        if (c == null) return -1;
+        return CharterMath.renewalFee(classSpec(c.clazz).fee(), cfg("charters.renewal-factor", 0.75));
     }
 
-    /** Sell a live charter to a FACTION (treasury to treasury when the seller is a faction; else the seller's purse). */
-    public String sellToFaction(Player seller, String charterId, UUID buyerFaction, double price) {
+    // ---------------------------------------------------------- sale offers (§C12.2, 1.2.8 — audit NEW-1)
+    //
+    // A charter sale is a TWO-PARTY instrument now. Before 1.2.8 the
+    // seller's own act executed the sale: sellToPlayer withdrew the
+    // seller-typed price straight from the buyer's purse and
+    // sellToFaction straight from the buyer faction's treasury — the
+    // party whose money moved never confirmed anything; the only
+    // brake was the victim's balance. The seller now OPENS an offer
+    // (stamped with the opener's key, SaleOfferMath); the buyer side
+    // answers it — accept moves the money and the instrument,
+    // decline/withdrawal move nothing. Self-answer is impossible,
+    // including the leader who opened an offer answering it wearing
+    // the buyer faction's hat.
+
+    /** Open a sale offer to a PLAYER. Nothing moves until the buyer accepts. */
+    public String offerSaleToPlayer(Player seller, String charterId, Player buyer, double price) {
         CharterRec c = m.data().charterById(charterId);
+        String gate = openOfferGate(seller, c, price);
+        if (gate != null) return gate;
+        if (buyer.getUniqueId().equals(seller.getUniqueId())) return "You cannot sell a charter to yourself.";
+        if ("PLAYER".equals(c.holderKind) && buyer.getUniqueId().equals(c.holderPlayer))
+            return buyer.getName() + " already holds this charter.";
+        SaleOfferRec o = stampOffer(seller, c, "PLAYER", buyer.getUniqueId(), null, buyer.getName(), price);
+        buyer.sendMessage("§6[Crown] §f" + seller.getName() + " offers you charter " + c.id + " for " + (int) price
+                + " — offer " + o.id + ". Nothing moves unless you accept: /crown charters accept " + o.id
+                + " (or open the charter's page). /crown charters decline " + o.id + " refuses it.");
+        return offerStandingLine(o, c);
+    }
+
+    /** Open a sale offer to a FACTION. Nothing moves until that faction's leader accepts. */
+    public String offerSaleToFaction(Player seller, String charterId, UUID buyerFaction, double price) {
+        CharterRec c = m.data().charterById(charterId);
+        String gate = openOfferGate(seller, c, price);
+        if (gate != null) return gate;
+        var bf = m.factions().byId(buyerFaction);
+        if (bf == null) return "No such faction.";
+        if ("FACTION".equals(c.holderKind) && buyerFaction.equals(c.holderFaction))
+            return bf.name() + " already holds this charter.";
+        SaleOfferRec o = stampOffer(seller, c, "FACTION", null, buyerFaction, bf.name(), price);
+        m.notifyLeader(buyerFaction, seller.getName() + " offers your faction charter " + c.id + " for " + (int) price
+                + " — offer " + o.id + ". The treasury pays only if you accept: /crown charters accept " + o.id
+                + " (or the charter's page). Decline leaves everything untouched.");
+        return offerStandingLine(o, c);
+    }
+
+    private String offerStandingLine(SaleOfferRec o, CharterRec c) {
+        return "Offer " + o.id + " stands: " + o.buyerName + " may take charter " + c.id + " for " + (int) o.price
+                + ". Nothing has moved — the sale completes only on their acceptance."
+                + " /crown charters withdraw " + o.id + " takes the offer back.";
+    }
+
+    /** The gates every offer opening shares: a live charter, the seller on its holder side, a writable price. Null = pass. */
+    private String openOfferGate(Player seller, CharterRec c, double price) {
         if (c == null) return "No such charter.";
         if (!"ACTIVE".equals(c.state) || today() > c.expiryDay) return "Only a live charter can be sold.";
         if (!holderSide(seller, c)) return "That charter is not yours to sell.";
-        var bf = m.factions().byId(buyerFaction);
-        if (bf == null) return "No such faction.";
-        if (price > 0) {
-            if (!m.factions().treasuryWithdraw(buyerFaction, price)) return bf.name() + "'s treasury cannot cover " + (int) price + ".";
-            boolean paid = "PLAYER".equals(c.holderKind) ? payPlayer(seller.getUniqueId(), price)
-                    : c.holderFaction != null && m.factions().treasuryDeposit(c.holderFaction, price);
-            if (!paid) { m.factions().treasuryDeposit(buyerFaction, price); return "The payment rail failed — nothing moved."; }
+        if (!com.argutus.crown.logic.SaleOfferMath.priceValid(price)) return "Price must be a number of 0 or more.";
+        return null;
+    }
+
+    private SaleOfferRec stampOffer(Player seller, CharterRec c, String buyerKind, UUID buyerPlayer, UUID buyerFaction,
+                                    String buyerName, double price) {
+        // One OPEN offer per charter: a fresh offer voids the standing one.
+        SaleOfferRec old = m.data().openOfferFor(c.id);
+        if (old != null) { old.status = "VOID"; }
+        SaleOfferRec o = new SaleOfferRec();
+        o.id = "SO-" + (++m.data().saleOfferSeq);
+        o.charterId = c.id;
+        o.openerKey = seller.getUniqueId().toString();
+        o.sellerName = seller.getName();
+        o.sellerHolderKind = c.holderKind;
+        o.sellerHolderPlayer = c.holderPlayer;
+        o.sellerHolderFaction = c.holderFaction;
+        o.sellerHolderCompany = c.holderCompany;
+        o.buyerKind = buyerKind;
+        o.buyerPlayer = buyerPlayer;
+        o.buyerFaction = buyerFaction;
+        o.buyerName = buyerName;
+        o.price = price;
+        o.status = "OPEN";
+        o.openedDay = today();
+        m.data().saleOffers.add(o);
+        m.save();
+        return o;
+    }
+
+    /**
+     * Is this player the side that ANSWERS this offer — the named
+     * buyer, or the buyer faction's leader answering for its
+     * treasury? Null = yes; otherwise the refusal. (The self-answer
+     * bar is separate: SaleOfferMath.acceptRefused.)
+     */
+    private String answererRefusal(Player p, SaleOfferRec o) {
+        if ("PLAYER".equals(o.buyerKind)) {
+            return p.getUniqueId().equals(o.buyerPlayer) ? null : "That offer is addressed to " + o.buyerName + ", not to you.";
         }
-        transferHolder(c, "FACTION", null, buyerFaction, "");
-        m.core().annals("CHARTER", "Charter " + c.id + " is sold to " + bf.name()
+        return leaderOf(p, o.buyerFaction) ? null
+                : "Only " + o.buyerName + "'s leader answers for its treasury.";
+    }
+
+    /** Accept a sale offer: the buyer's money moves, then the instrument. The seller is re-judged against the offer's snapshot. */
+    public String acceptSale(Player accepter, String offerId) {
+        SaleOfferRec o = m.data().saleOfferById(offerId);
+        if (o == null) return "No such sale offer.";
+        if (!com.argutus.crown.logic.SaleOfferMath.isOpen(o.status)) return "That offer no longer stands (" + o.status.toLowerCase() + ").";
+        String side = answererRefusal(accepter, o);
+        if (side != null) return side;
+        if (com.argutus.crown.logic.SaleOfferMath.acceptRefused(accepter.getUniqueId().toString(), o.openerKey))
+            return "The hand that opened an offer cannot answer it — a sale takes two hands. (If you opened this"
+                    + " offer, withdraw it; the buyer side must be a different hand.)";
+        CharterRec c = m.data().charterById(o.charterId);
+        if (c == null || !"ACTIVE".equals(c.state) || today() > c.expiryDay) {
+            o.status = "VOID"; m.save();
+            return "The charter is no longer live — the offer is void and nothing moved.";
+        }
+        if (!com.argutus.crown.logic.SaleOfferMath.holderSnapshotMatches(
+                o.sellerHolderKind, String.valueOf(o.sellerHolderPlayer), String.valueOf(o.sellerHolderFaction), o.sellerHolderCompany,
+                c.holderKind, String.valueOf(c.holderPlayer), String.valueOf(c.holderFaction), c.holderCompany)) {
+            o.status = "VOID"; m.save();
+            return "The charter changed hands since the offer was made — the offer is void and nothing moved.";
+        }
+        if (o.price > 0) {
+            boolean charged = "PLAYER".equals(o.buyerKind)
+                    ? chargePlayer(accepter.getUniqueId(), o.price)
+                    : m.factions().treasuryWithdraw(o.buyerFaction, o.price);
+            if (!charged) return ("PLAYER".equals(o.buyerKind) ? "Your purse" : o.buyerName + "'s treasury")
+                    + " cannot cover " + (int) o.price + " — the offer stands; nothing moved.";
+            if (!paySellerSide(o)) {
+                // Refund the buyer on the same rail the charge took.
+                // 1.2.9 (code-quality pass, named fix): the refund is
+                // CHECKED. A failed refund strands the buyer's money —
+                // the charge landed, the seller was not paid, and the
+                // make-whole did not land either — so it is logged at
+                // SEVERE and named to the buyer; the "nothing moved"
+                // line below is only spoken when it is true.
+                boolean refunded = "PLAYER".equals(o.buyerKind)
+                        ? payPlayer(accepter.getUniqueId(), o.price)
+                        : m.factions().treasuryDeposit(o.buyerFaction, o.price);
+                if (!refunded) {
+                    m.plugin().getLogger().severe("Charter sale " + o.id + ": the seller-side payment rail failed AND the refund of "
+                            + o.price + " to the buyer side (" + o.buyerName + ") also failed — the price is stranded out of the buyer's "
+                            + ("PLAYER".equals(o.buyerKind) ? "purse" : "treasury") + "; staff must restore it by hand. The offer still stands.");
+                    return "The payment rail failed, and the refund of " + (int) o.price + " did not land either — the money is out of your "
+                            + ("PLAYER".equals(o.buyerKind) ? "purse" : "treasury") + " and logged for staff to restore. Do not accept again until they have.";
+                }
+                return "The payment rail failed — nothing moved, and the offer stands.";
+            }
+        }
+        transferHolder(c, o.buyerKind, o.buyerPlayer, o.buyerFaction, "");
+        o.status = "ACCEPTED";
+        m.core().annals("CHARTER", "Charter " + c.id + " is sold to " + o.buyerName + " for " + (int) o.price
+                + " on offer " + o.id + ", accepted by the buyer's own hand"
                 + " — holder and remaining term transfer; the Annals keep the finders' names.");
         m.save();
-        return "Charter " + c.id + " sold to " + bf.name() + ". Its recorded discoveries stay credited to their finders.";
+        Player sellerOnline = Bukkit.getPlayer(UUID.fromString(o.openerKey));
+        if (sellerOnline != null && !sellerOnline.equals(accepter))
+            sellerOnline.sendMessage("§6[Crown] §f" + o.buyerName + " accepted offer " + o.id + " — charter " + c.id
+                    + " is theirs, and " + (int) o.price + " reached your side.");
+        if (o.sellerHolderFaction != null)
+            m.notifyLeader(o.sellerHolderFaction, o.buyerName + " accepted offer " + o.id + " — charter " + c.id
+                    + " sold for " + (int) o.price + ".");
+        return "Charter " + c.id + " is yours for " + (int) o.price + ". Discoveries already recorded stay credited to their finders; the rights ride with the instrument.";
+    }
+
+    /** Pay the seller's side of an accepted offer, on the rail the snapshot holder rides. */
+    private boolean paySellerSide(SaleOfferRec o) {
+        if ("PLAYER".equals(o.sellerHolderKind)) return payPlayer(UUID.fromString(o.openerKey), o.price);
+        if (o.sellerHolderFaction != null) return m.factions().treasuryDeposit(o.sellerHolderFaction, o.price);
+        return payPlayer(UUID.fromString(o.openerKey), o.price);
+    }
+
+    /** Decline a sale offer (buyer side). Nothing moves; the charter never leaves the seller. */
+    public String declineSale(Player decliner, String offerId) {
+        SaleOfferRec o = m.data().saleOfferById(offerId);
+        if (o == null) return "No such sale offer.";
+        if (!com.argutus.crown.logic.SaleOfferMath.isOpen(o.status)) return "That offer no longer stands (" + o.status.toLowerCase() + ").";
+        String side = answererRefusal(decliner, o);
+        if (side != null) return side;
+        o.status = "DECLINED";
+        m.save();
+        Player sellerOnline = Bukkit.getPlayer(UUID.fromString(o.openerKey));
+        if (sellerOnline != null) sellerOnline.sendMessage("§7[Crown] " + o.buyerName + " declined offer " + o.id
+                + " — charter " + o.charterId + " stays yours; nothing moved.");
+        return "Offer " + o.id + " declined. Nothing moved; the charter stays with " + o.sellerName + ".";
+    }
+
+    /** Withdraw a sale offer (the opener). Nothing moves. */
+    public String withdrawSale(Player seller, String offerId) {
+        SaleOfferRec o = m.data().saleOfferById(offerId);
+        if (o == null) return "No such sale offer.";
+        if (!com.argutus.crown.logic.SaleOfferMath.isOpen(o.status)) return "That offer no longer stands (" + o.status.toLowerCase() + ").";
+        if (!seller.getUniqueId().toString().equals(o.openerKey)) return "Only the hand that opened an offer withdraws it.";
+        o.status = "WITHDRAWN";
+        m.save();
+        return "Offer " + o.id + " withdrawn. Nothing moved.";
+    }
+
+    /** Every offer this player has a hand in: addressed to them (or their faction's treasury), or opened by them. */
+    public List<SaleOfferRec> offersVisibleTo(Player p) {
+        List<SaleOfferRec> out = new ArrayList<>();
+        var pf = m.factions().available() ? m.factions().factionOf(p.getUniqueId()) : null;
+        for (SaleOfferRec o : m.data().saleOffers) {
+            if (p.getUniqueId().toString().equals(o.openerKey)) { out.add(o); continue; }
+            if ("PLAYER".equals(o.buyerKind) && p.getUniqueId().equals(o.buyerPlayer)) { out.add(o); continue; }
+            if ("FACTION".equals(o.buyerKind) && pf != null && pf.id().equals(o.buyerFaction) && leaderOf(p, o.buyerFaction)) out.add(o);
+        }
+        return out;
+    }
+
+    /** Open offers awaiting THIS player's answer — the completion/answer set (not their own: self-answer is impossible). */
+    public List<SaleOfferRec> offersAwaiting(Player p) {
+        List<SaleOfferRec> out = new ArrayList<>();
+        for (SaleOfferRec o : offersVisibleTo(p))
+            if (com.argutus.crown.logic.SaleOfferMath.isOpen(o.status) && answererRefusal(p, o) == null
+                    && !com.argutus.crown.logic.SaleOfferMath.acceptRefused(p.getUniqueId().toString(), o.openerKey))
+                out.add(o);
+        return out;
     }
 
     private void transferHolder(CharterRec c, String kind, UUID player, UUID faction, String company) {
@@ -285,6 +496,9 @@ public final class CharterEngine {
         CharterRec c = m.data().charterById(charterId);
         if (c == null) return "No such charter.";
         c.state = "VOIDED";
+        // 1.2.8: a voided charter's standing sale offer dies with it.
+        SaleOfferRec open = m.data().openOfferFor(c.id);
+        if (open != null) open.status = "VOID";
         m.factions().setCharterActive(c.id, false);
         m.save();
         return "Charter " + c.id + " voided. Its vetoes fall silent; the Annals keep its finds.";
@@ -407,19 +621,25 @@ public final class CharterEngine {
         if (m.data().charters.isEmpty()) return;
         long now = today();
         for (Player p : Bukkit.getOnlinePlayers()) {
+            // 1.2.9 (code-quality pass): the player's world and chunk
+            // are read ONCE per poll cycle — getLocation() allocates a
+            // fresh Location per call, and the reads below repeated it
+            // per charter. The poll is synchronous; the player cannot
+            // move mid-cycle, so the hoisted values are the same ones.
+            String worldName = p.getWorld().getName();
+            int pcx = p.getLocation().getBlockX() >> 4, pcz = p.getLocation().getBlockZ() >> 4;
             List<CharterRec> mine = new ArrayList<>();
             for (CharterRec c : m.data().charters) {
                 if (!CharterMath.charterActive(c.state, now, c.expiryDay)) continue;
-                if (!c.world.equals(p.getWorld().getName())) continue;
+                if (!c.world.equals(worldName)) continue;
                 if (!holderSide(p, c)) continue;
-                if (!CharterMath.regionContains(c.centerCx, c.centerCz, c.radius,
-                        p.getLocation().getBlockX() >> 4, p.getLocation().getBlockZ() >> 4)) continue;
+                if (!CharterMath.regionContains(c.centerCx, c.centerCz, c.radius, pcx, pcz)) continue;
                 mine.add(c);
             }
             if (mine.isEmpty()) continue;
             Set<String> found = new HashSet<>(); // anchorKeys found this poll for this player
             queryStructures(p, mine, found);
-            if (queryBrokenWorlds.contains(p.getWorld().getName())) locateFallback(p, mine, found);
+            if (queryBrokenWorlds.contains(worldName)) locateFallback(p, mine, found);
             checkPacify(p);
         }
     }
@@ -452,7 +672,11 @@ public final class CharterEngine {
         World w = p.getWorld();
         if (queryBrokenWorlds.contains(w.getName())) return;
         try {
-            int pcx = p.getLocation().getBlockX() >> 4, pcz = p.getLocation().getBlockZ() >> 4;
+            // 1.2.9 (code-quality pass): one location read for the
+            // whole query — it was re-read (and re-allocated) up to
+            // five times per structure candidate below.
+            Location loc = p.getLocation();
+            int pcx = loc.getBlockX() >> 4, pcz = loc.getBlockZ() >> 4;
             for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
                 Collection<GeneratedStructure> structures;
                 try { structures = w.getStructures(pcx + dx, pcz + dz); }
@@ -464,9 +688,9 @@ public final class CharterEngine {
                     if (type == null || !CharterMath.typeAllowedIn(type, w.getName())) continue;
                     BoundingBox bb = gs.getBoundingBox();
                     if (bb == null) continue;
-                    double nearX = Math.max(bb.getMinX(), Math.min(p.getLocation().getX(), bb.getMaxX()));
-                    double nearZ = Math.max(bb.getMinZ(), Math.min(p.getLocation().getZ(), bb.getMaxZ()));
-                    if (CharterMath.distance(p.getLocation().getX(), p.getLocation().getZ(), nearX, nearZ) > type.vicinity()) continue;
+                    double nearX = Math.max(bb.getMinX(), Math.min(loc.getX(), bb.getMaxX()));
+                    double nearZ = Math.max(bb.getMinZ(), Math.min(loc.getZ(), bb.getMaxZ()));
+                    if (CharterMath.distance(loc.getX(), loc.getZ(), nearX, nearZ) > type.vicinity()) continue;
                     attributeAndRecord(p, mine, type,
                             (int) Math.floor(bb.getCenterX()), (int) Math.floor(bb.getCenterY()), (int) Math.floor(bb.getCenterZ()), found);
                 }
@@ -481,6 +705,7 @@ public final class CharterEngine {
     /** The spec's baseline (§C12.3): registry locate from the player's position, vicinity circles. */
     private void locateFallback(Player p, List<CharterRec> mine, Set<String> found) {
         World w = p.getWorld();
+        Location here = p.getLocation(); // 1.2.9: read once for the whole fallback sweep (was re-read per type)
         for (CharterMath.StructureTypeDef type : CharterMath.STRUCTURE_TYPES) {
             if (!CharterMath.typeAllowedIn(type, w.getName())) continue;
             org.bukkit.generator.structure.Structure structure = null;
@@ -489,10 +714,10 @@ public final class CharterEngine {
             }
             if (structure == null) continue;
             try {
-                StructureSearchResult result = w.locateNearestStructure(p.getLocation(), structure, type.vicinity(), false);
+                StructureSearchResult result = w.locateNearestStructure(here, structure, type.vicinity(), false);
                 if (result == null || result.getLocation() == null) continue;
                 Location loc = result.getLocation();
-                if (CharterMath.distance(p.getLocation().getX(), p.getLocation().getZ(), loc.getX(), loc.getZ()) > type.vicinity()) continue;
+                if (CharterMath.distance(here.getX(), here.getZ(), loc.getX(), loc.getZ()) > type.vicinity()) continue;
                 attributeAndRecord(p, mine, type, loc.getBlockX(), loc.getBlockY(), loc.getBlockZ(), found);
             } catch (RuntimeException ignored) { /* a type the platform cannot locate simply never falls back */ }
         }
@@ -507,16 +732,22 @@ public final class CharterEngine {
             "ocean_monument", "ancient_city", "stronghold", "nether_fortress", "bastion_remnant", "trial_chambers", "woodland_mansion");
 
     private void checkPacify(Player p) {
+        // 1.2.9 (code-quality pass): the player's world and position
+        // are read ONCE for the whole scan — they were re-read (and
+        // the location re-allocated) per discovery below. Synchronous
+        // call; the player cannot move mid-scan.
+        World w = p.getWorld();
+        String worldName = w.getName();
+        double px = p.getLocation().getX(), pz = p.getLocation().getZ();
         for (DiscoveryRec d : m.data().discoveries) {
             if (!d.major || d.pacified || !HOSTILE_TYPES.contains(d.typeId)) continue;
             if (!spawnerBrokenAnchors.contains(d.anchorKey)) continue;
             CharterRec c = m.data().charterById(d.charterId);
             if (c == null || !holderSide(p, c)) continue;
-            if (!d.world.equals(p.getWorld().getName())) continue;
+            if (!d.world.equals(worldName)) continue;
             CharterMath.StructureTypeDef type = CharterMath.typeById(d.typeId);
             if (type == null) continue;
-            if (CharterMath.distance(p.getLocation().getX(), p.getLocation().getZ(), d.ax, d.az) > type.vicinity()) continue;
-            World w = p.getWorld();
+            if (CharterMath.distance(px, pz, d.ax, d.az) > type.vicinity()) continue;
             int acx = Math.floorDiv(d.ax, 16), acz = Math.floorDiv(d.az, 16);
             if (!w.isChunkLoaded(acx, acz)) continue;
             boolean spawnerLeft = false;
@@ -580,13 +811,46 @@ public final class CharterEngine {
     }
 
     public String removeGuest(Player actor, String discoveryId, Player guest) {
+        return removeGuest(actor, discoveryId, guest.getUniqueId());
+    }
+
+    /**
+     * Unname a guest by UUID — the record is the truth, not the
+     * session (1.2.6 GUI-flow fix, audit S8). Guests are stored as
+     * UUID strings and the detail panel renders them from
+     * OfflinePlayer records, but the old removal resolved
+     * {@code Bukkit.getPlayer(uuid)} — online only — so unnameing an
+     * offline guest silently did nothing. NAMED CHOICE: act on the
+     * record, so an offline guest can be unnamed exactly as an online
+     * one can.
+     */
+    public String removeGuest(Player actor, String discoveryId, java.util.UUID guestId) {
         DiscoveryRec d = m.data().discoveryById(discoveryId);
         if (d == null) return "No such discovery.";
         CharterRec c = m.data().charterById(d.charterId);
         if (c == null || !holderSide(actor, c)) return "Only the rights holder unnames guests.";
-        d.guests.remove(guest.getUniqueId().toString());
+        boolean removed = d.guests.remove(guestId.toString());
         m.save();
-        return guest.getName() + " is no longer a guest at " + d.id + ".";
+        String name = org.bukkit.Bukkit.getOfflinePlayer(guestId).getName();
+        String who = name != null ? name : guestId.toString();
+        return removed ? who + " is no longer a guest at " + d.id + "."
+                : who + " was not named a guest at " + d.id + ".";
+    }
+
+    /**
+     * The buyclaim charge if a third party currently holds the find's
+     * ground, quoted at the point of action (1.2.6 GUI-flow fix,
+     * audit S4) — buyClaim()'s own formula. -1 when nobody claims
+     * the ground (buyClaim then refuses without charging).
+     */
+    public double buyClaimQuote(String discoveryId) {
+        DiscoveryRec d = m.data().discoveryById(discoveryId);
+        if (d == null) return -1;
+        java.util.UUID owner = m.factions().claimOwnerOf(d.claimKey);
+        if (owner == null) return -1;
+        var ownerInfo = m.factions().byId(owner);
+        return CharterMath.claimPrice(ownerInfo == null ? 20 : ownerInfo.claimCount(),
+                cfg("charters.claim-tier1", 25), cfg("charters.claim-tier2", 40), cfg("charters.claim-tier3", 50));
     }
 
     // ---------------------------------------------------------- first refusal: economic path (§C12.4 right 3 fallback)
@@ -611,10 +875,35 @@ public final class CharterEngine {
         }
         if (!m.factions().treasuryWithdraw(payerFaction, cost)) return "The buyout costs " + (int) cost + " (its paid cost) and the treasury cannot cover it.";
         if (!m.factions().transferClaim(d.claimKey, owner, payerFaction)) {
-            m.factions().treasuryDeposit(payerFaction, cost);
+            // 1.2.9 (code-quality pass, named fix): the make-whole
+            // refund is CHECKED — if it fails, the payer is down the
+            // cost with no claim to show for it, so it is logged at
+            // SEVERE and named; "nothing moved" is only spoken when
+            // it is true.
+            if (!m.factions().treasuryDeposit(payerFaction, cost)) {
+                m.plugin().getLogger().severe("Claim buyout over discovery " + d.id + ": the claim transfer failed AND the refund of "
+                        + cost + " to " + m.nameOf(payerFaction) + " also failed — the cost is stranded out of that treasury; staff must restore it by hand.");
+                return "The claim transfer failed at the Factions level, and the refund of " + (int) cost
+                        + " did not land either — it is logged for staff to restore to your treasury.";
+            }
             return "The claim transfer failed at the Factions level — nothing moved.";
         }
-        m.factions().treasuryDeposit(owner, cost);
+        // 1.2.9 (code-quality pass, named fix): the owner's payment
+        // is CHECKED. The claim has already moved at this point, so a
+        // failed payment is reversed whole (claim back, payer
+        // refunded); if the reversal itself fails, the stranded
+        // amount is logged at SEVERE and named for staff to settle.
+        if (!m.factions().treasuryDeposit(owner, cost)) {
+            boolean claimBack = m.factions().transferClaim(d.claimKey, payerFaction, owner);
+            boolean refunded = claimBack && m.factions().treasuryDeposit(payerFaction, cost);
+            if (refunded) return "The payment rail to " + m.nameOf(owner) + " failed — the buyout was reversed whole; nothing moved.";
+            m.plugin().getLogger().severe("Claim buyout over discovery " + d.id + ": paying " + m.nameOf(owner) + " " + cost
+                    + " failed after the claim had transferred to " + m.nameOf(payerFaction)
+                    + (claimBack ? ", and refunding the payer also failed" : ", and transferring the claim back also failed")
+                    + " — staff must settle " + cost + " by hand.");
+            return "The payment rail to " + m.nameOf(owner) + " failed mid-buyout and the reversal did not complete — "
+                    + (int) cost + " is logged for staff to settle by hand.";
+        }
         d.announced = true;
         m.core().annals("CHARTER", holderDisplay(c) + " buys the claim over its discovered "
                 + d.typeId.replace('_', ' ') + " from " + m.nameOf(owner) + " at its paid cost (" + (int) cost + ").");

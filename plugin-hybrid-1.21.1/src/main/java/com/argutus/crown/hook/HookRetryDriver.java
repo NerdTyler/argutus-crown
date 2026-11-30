@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 /**
+ * §C10 trace: the retry driver keeps the §C10 interlocks install-order independent (SPEC preamble law).
  * §34 (1.4.2) — the ACTIVE hook retry driver. The 1.3.3 fix made hook
  * resolution lazy (transient outcomes uncached), but on a quiet server
  * nothing guaranteed a later call, so a hook that lost the enable race

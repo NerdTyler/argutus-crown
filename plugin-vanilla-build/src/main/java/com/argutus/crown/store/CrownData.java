@@ -9,6 +9,7 @@ import com.argutus.crown.model.FabricationRec;
 import com.argutus.crown.model.OccupationRec;
 import com.argutus.crown.model.PretenderRec;
 import com.argutus.crown.model.ProposalRec;
+import com.argutus.crown.model.SaleOfferRec;
 import com.argutus.crown.model.SubjectRec;
 import com.argutus.crown.model.UnionRec;
 
@@ -48,12 +49,15 @@ public final class CrownData {
     // per-war Letters §L7.2 verdicts already consumed.
     public final List<CharterRec> charters = new ArrayList<>();
     public final List<DiscoveryRec> discoveries = new ArrayList<>();
+    // 1.2.8 (audit NEW-1): charter sale offers — two-party instruments
+    // the buyer side answers; a sale never executes in the seller's act.
+    public final List<SaleOfferRec> saleOffers = new ArrayList<>();
     public final List<String> casusBelli = new ArrayList<>();      // "victimUuid|fabricatorUuid|day|reason"
     public final List<String> prospects = new ArrayList<>();       // §C12.5: "charterId|day|label|world:cx:cz"
     public final List<String> rebatedClaims = new ArrayList<>();   // "factionUuid|claimKey" — discount rebate paid once per claim
     public final Map<String, String> warDeclarations = new LinkedHashMap<>(); // pairKey -> "declarerUuid|factor|days|warStartDay"
     public double bountyFund;
-    public int charterSeq, discoverySeq;
+    public int charterSeq, discoverySeq, saleOfferSeq;
 
     public final Map<String, Double> exhaustion = new LinkedHashMap<>();  // factionId -> 0..100
     public final Map<String, Double> infamy = new LinkedHashMap<>();
@@ -160,6 +164,20 @@ public final class CrownData {
         return null;
     }
 
+    public SaleOfferRec saleOfferById(String id) {
+        if (id == null) return null;
+        for (SaleOfferRec o : saleOffers) if (o.id.equalsIgnoreCase(id)) return o;
+        return null;
+    }
+
+    /** The one OPEN sale offer over a charter, or null (opening a new one voids the old — CharterEngine). */
+    public SaleOfferRec openOfferFor(String charterId) {
+        if (charterId == null) return null;
+        for (SaleOfferRec o : saleOffers)
+            if (o.charterId.equalsIgnoreCase(charterId) && "OPEN".equals(o.status)) return o;
+        return null;
+    }
+
     public DiscoveryRec discoveryByAnchor(String anchorKey) {
         for (DiscoveryRec d : discoveries) if (d.anchorKey.equals(anchorKey)) return d;
         return null;
@@ -174,6 +192,13 @@ public final class CrownData {
     public List<DiscoveryRec> discoveriesOf(String charterId) {
         List<DiscoveryRec> out = new ArrayList<>();
         for (DiscoveryRec d : discoveries) if (d.charterId.equals(charterId)) out.add(d);
+        return out;
+    }
+
+    /** §C12.5 prospect lines ("charterId|day|label|world:cx:cz") of one charter — the public-facts read both legs share. */
+    public List<String> prospectsOf(String charterId) {
+        List<String> out = new ArrayList<>();
+        for (String l : prospects) if (l.startsWith(charterId + "|")) out.add(l);
         return out;
     }
 
@@ -268,6 +293,8 @@ public final class CrownData {
         m.put("warsEnded", new ArrayList<>(warsEnded));
         m.put("warWatch", new ArrayList<>(warWatch));
         List<Map<String, Object>> l9 = new ArrayList<>(); charters.forEach(r -> l9.add(r.toMap())); m.put("charters", l9);
+        List<Map<String, Object>> l11 = new ArrayList<>(); saleOffers.forEach(r -> l11.add(r.toMap())); m.put("saleOffers", l11);
+        m.put("saleOfferSeq", saleOfferSeq);
         List<Map<String, Object>> l10 = new ArrayList<>(); discoveries.forEach(r -> l10.add(r.toMap())); m.put("discoveries", l10);
         m.put("casusBelli", new ArrayList<>(casusBelli));
         m.put("prospects", new ArrayList<>(prospects));
@@ -321,6 +348,8 @@ public final class CrownData {
         if (m.get("weeklyMarks") instanceof Map<?, ?> map) for (var e : map.entrySet())
             if (e.getValue() instanceof Number n) d.weeklyMarks.put(String.valueOf(e.getKey()), n.longValue());
         for (Map<String, Object> r : mapList(m.get("charters"))) { CharterRec x = CharterRec.fromMap(r); if (x != null) d.charters.add(x); }
+        for (Map<String, Object> r : mapList(m.get("saleOffers"))) { SaleOfferRec x = SaleOfferRec.fromMap(r); if (x != null) d.saleOffers.add(x); }
+        d.saleOfferSeq = intOf(m.get("saleOfferSeq"));
         for (Map<String, Object> r : mapList(m.get("discoveries"))) { DiscoveryRec x = DiscoveryRec.fromMap(r); if (x != null) d.discoveries.add(x); }
         strList(m.get("casusBelli"), d.casusBelli);
         strList(m.get("prospects"), d.prospects);

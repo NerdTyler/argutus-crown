@@ -7,6 +7,7 @@ import java.lang.reflect.Method;
 import java.util.logging.Logger;
 
 /**
+ * §C10 trace: the Annals interlock — Crown's chronicle writes ride ArgutusCore (§C10).
  * Reflective hook into ArgutusCore's Annals (softdepend): the append-only
  * world chronicle. Crown records its significant events (subjugations,
  * integrations, releases, unions, United Kingdoms, coalition formations,

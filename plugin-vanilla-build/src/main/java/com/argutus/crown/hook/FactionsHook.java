@@ -431,7 +431,16 @@ public final class FactionsHook implements RetryableHook {
         double move = Math.min(amount, avail);
         if (move <= 0) return 0;
         if (!treasuryWithdraw(fromId, move)) return 0;
-        if (!treasuryDeposit(toId, move)) { treasuryDeposit(fromId, move); return 0; }
+        if (!treasuryDeposit(toId, move)) {
+            // 1.2.9 (code-quality pass, named fix): the make-whole
+            // deposit back to the source is CHECKED — if it also
+            // fails, the moved amount is stranded out of the source
+            // treasury; log at SEVERE so staff can restore it by hand.
+            if (!treasuryDeposit(fromId, move))
+                logger.severe("Treasury transfer of " + move + " from " + fromId + " to " + toId
+                        + " failed AND the refund to the source treasury also failed — the amount is stranded; staff must restore it by hand.");
+            return 0;
+        }
         return move;
     }
 

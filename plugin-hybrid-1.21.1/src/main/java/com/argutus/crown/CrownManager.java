@@ -12,6 +12,7 @@ import com.argutus.crown.logic.DayMath;
 import com.argutus.crown.logic.CoalitionMath;
 import com.argutus.crown.logic.CoreMath;
 import com.argutus.crown.logic.ExhaustionMath;
+import com.argutus.crown.logic.LeaderGate;
 import com.argutus.crown.logic.LegitimacyMath;
 import com.argutus.crown.logic.LibertyMath;
 import com.argutus.crown.logic.MissionTrees;
@@ -936,7 +937,21 @@ public final class CrownManager {
 
     private void grantMissionReward(FactionsHook.FactionInfo f, MissionTrees.Node node, long now) {
         switch (node.rewardKind()) {
-            case "TREASURY" -> factions.treasuryDeposit(f.id(), node.rewardAmount());
+            case "TREASURY" -> {
+                // 1.2.9 (code-quality pass, named fix): the reward
+                // deposit is CHECKED. The caller records the node
+                // complete either way, so a failed deposit would
+                // strand the reward silently — log it at SEVERE and
+                // let the leader's notice name the failure instead of
+                // implying the reward landed.
+                if (node.rewardAmount() > 0 && !factions.treasuryDeposit(f.id(), node.rewardAmount())) {
+                    plugin.getLogger().severe("Mission reward for " + f.name() + " (node " + node.id() + "): the treasury deposit of "
+                            + node.rewardAmount() + " failed — the mission stands complete but the reward did not land; staff must pay it by hand.");
+                    notifyLeader(f.id(), "Mission complete: " + node.name() + " — the treasury reward of " + (int) node.rewardAmount()
+                            + " could not be paid (logged for staff).");
+                    return;
+                }
+            }
             case "PRESTIGE" -> addPrestige(f.id(), node.rewardAmount(), "mission " + node.id());
             case "LEGITIMACY" -> data.addLegitimacyEvent(f.id(), now, node.rewardAmount(), "MISSION", "mission: " + node.name());
             case "CHIP" -> data.claimChips.merge(f.id().toString(), (int) node.rewardAmount(), Integer::sum);
@@ -1128,6 +1143,12 @@ public final class CrownManager {
         return "Assent granted to " + nameOf(junior) + " until day " + expires + ".";
     }
 
+    /** Leader-gated twin of {@link #grantWarAssent} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String grantWarAssent(UUID actorPlayer, UUID senior, UUID junior) {
+        if (!isLeader(factions.byId(senior), actorPlayer)) return LeaderGate.REFUSAL;
+        return grantWarAssent(senior, junior);
+    }
+
     /** §C3 fog read: NPCs espionage narrowing when it reports, else the config default — exactly the 1.0.0 behaviour. */
     public double enemyFogWidth(UUID viewerFaction, UUID targetFaction) {
         return ExhaustionMath.effectiveFogWidth(npcs.espionageFogWidth(viewerFaction, targetFaction),
@@ -1144,11 +1165,21 @@ public final class CrownManager {
     // Every method returns a human result string for the caller.
     // ==================================================================
 
+    /** How many legitimacy causes BOTH status surfaces show (1.2.2 parity: was GUI 12 vs text 5). */
+    public static final int STATUS_CAUSES = 12;
+
     public boolean isLeader(FactionsHook.FactionInfo f, UUID player) {
-        return f != null && player != null && player.equals(f.leader());
+        return f != null && LeaderGate.isLeader(f.leader(), player);
     }
 
     public String propose(UUID actorFaction, UUID targetFaction, String kind, String subjectType, String sovereignName, boolean byAdmin) {
+        // 1.2.4 parity (PD-1): the GUI type picker and tab completion
+        // offer only the three lawful bonds, but the text leg passed
+        // any token through and it was stored verbatim. The manager —
+        // the one path both legs share — now refuses an unknown type.
+        if (("SUBJUGATION".equals(kind) || "PROTECTION".equals(kind))
+                && !com.argutus.crown.logic.SubjectTypes.isValid(subjectType))
+            return "Unknown subject type '" + subjectType + "' — the lawful bonds are VASSAL, TRIBUTARY and PUPPET.";
         if (actorFaction.equals(targetFaction)) return "A faction cannot propose to itself.";
         var target = factions.byId(targetFaction);
         if (target == null) return "No such faction.";
@@ -1171,6 +1202,18 @@ public final class CrownManager {
         };
         notifyLeader(targetFaction, what + " (/crown diplomacy)");
         return "Proposal sent to " + target.name() + ". It stands for 7 days.";
+    }
+
+    /**
+     * Leader-gated twin of {@link #propose} (1.2.5 parity fix, full-audit
+     * V8): the GUI propose flow (type picker + the union sovereign chat
+     * capture) calls this so a stale panel can no longer commit the
+     * faction after the clicker lost leadership — the text leg has
+     * always gated via requireLeader before reaching the ungated method.
+     */
+    public String propose(UUID actorPlayer, UUID actorFaction, UUID targetFaction, String kind, String subjectType, String sovereignName) {
+        if (!isLeader(factions.byId(actorFaction), actorPlayer)) return LeaderGate.REFUSAL;
+        return propose(actorFaction, targetFaction, kind, subjectType, sovereignName, false);
     }
 
     public String respondProposal(UUID responderFaction, String proposalId, boolean accept) {
@@ -1217,6 +1260,17 @@ public final class CrownManager {
         }
     }
 
+    /**
+     * Leader-gated twin of {@link #respondProposal} (1.2.2 parity fix):
+     * the GUI click handler calls this so a non-leader member gets the
+     * text leg's refusal instead of sealing a bond. The ungated method
+     * stays for the command (which gates via requireLeader) and admin.
+     */
+    public String respondProposal(UUID actorPlayer, UUID responderFaction, String proposalId, boolean accept) {
+        if (!isLeader(factions.byId(responderFaction), actorPlayer)) return LeaderGate.REFUSAL;
+        return respondProposal(responderFaction, proposalId, accept);
+    }
+
     public String releaseSubject(UUID overlord, UUID subject) {
         SubjectRec rec = data.subjectOf(subject);
         if (rec == null || !rec.overlord.equals(overlord)) return nameOf(subject) + " is not your subject.";
@@ -1226,6 +1280,12 @@ public final class CrownManager {
         notifyLeader(subject, nameOf(overlord) + " has released you from your bond. You are free.");
         save();
         return nameOf(subject) + " released. The world notices generosity.";
+    }
+
+    /** Leader-gated twin of {@link #releaseSubject} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String releaseSubject(UUID actorPlayer, UUID overlord, UUID subject) {
+        if (!isLeader(factions.byId(overlord), actorPlayer)) return LeaderGate.REFUSAL;
+        return releaseSubject(overlord, subject);
     }
 
     public String startIntegration(UUID overlord, UUID subject) {
@@ -1244,11 +1304,20 @@ public final class CrownManager {
                 + " days if " + nameOf(subject) + " stays willing.";
     }
 
+    /** Leader-gated twin of {@link #startIntegration} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String startIntegration(UUID actorPlayer, UUID overlord, UUID subject) {
+        if (!isLeader(factions.byId(overlord), actorPlayer)) return LeaderGate.REFUSAL;
+        return startIntegration(overlord, subject);
+    }
+
+    /** The re-assertion treasury cost, quoted at the point of action (1.2.8, shipped-code audit NEW-4) — reassert() charges through this same read, so the quote IS the charge (the fabricationCost pattern). */
+    public double reassertCost() { return cfg("subjects.liberty.reassert-cost", 200); }
+
     public String reassert(UUID overlord, UUID subject) {
         SubjectRec rec = data.subjectOf(subject);
         if (rec == null || !rec.overlord.equals(overlord)) return nameOf(subject) + " is not your subject.";
         if (!"REBELLING".equals(rec.status)) return nameOf(subject) + " is not rebelling.";
-        double cost = cfg("subjects.liberty.reassert-cost", 200);
+        double cost = reassertCost();
         if (!factions.treasuryWithdraw(overlord, cost)) return "Your treasury cannot fund a re-assertion (" + (int) cost + " needed).";
         rec.status = "ACTIVE";
         rec.rebellionStartDay = -1;
@@ -1259,6 +1328,12 @@ public final class CrownManager {
         return "Rule re-asserted over " + nameOf(subject) + ". Its liberty desire cools, but it remembers.";
     }
 
+    /** Leader-gated twin of {@link #reassert} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String reassert(UUID actorPlayer, UUID overlord, UUID subject) {
+        if (!isLeader(factions.byId(overlord), actorPlayer)) return LeaderGate.REFUSAL;
+        return reassert(overlord, subject);
+    }
+
     public String fabricate(UUID actor, UUID targetFaction, String claimKey) {
         var target = factions.byId(targetFaction);
         if (target == null) return "No such faction.";
@@ -1267,13 +1342,19 @@ public final class CrownManager {
             return "You already hold a claim there.";
         if (data.fabrications.stream().anyMatch(f -> f.faction.equals(actor) && f.claimKey.equals(claimKey)))
             return "A fabrication is already under way for that claim.";
-        double cost = cfg("claims.fabrication.cost", 250);
+        double cost = fabricationCost();
         if (!factions.treasuryWithdraw(actor, cost)) return "Fabrication costs " + (int) cost + " from the faction treasury.";
         data.fabrications.add(new FabricationRec(actor, targetFaction, claimKey, today(),
                 today() + cfgI("claims.fabrication.days", 14)));
         save();
         return "Your clerks begin forging the deeds. A claim on " + target.name() + " in "
                 + cfgI("claims.fabrication.days", 14) + " days — if the ink holds.";
+    }
+
+    /** Leader-gated twin of {@link #fabricate} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String fabricate(UUID actorPlayer, UUID actor, UUID targetFaction, String claimKey) {
+        if (!isLeader(factions.byId(actor), actorPlayer)) return LeaderGate.REFUSAL;
+        return fabricate(actor, targetFaction, claimKey);
     }
 
     public String renounceClaim(UUID actor, String claimId) {
@@ -1286,9 +1367,21 @@ public final class CrownManager {
         return "Claim renounced. A chip cashed in goodwill — the neighbours remember who gave up a grievance.";
     }
 
+    /** Leader-gated twin of {@link #renounceClaim} (1.2.2 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String renounceClaim(UUID actorPlayer, UUID actorFaction, String claimId) {
+        if (!isLeader(factions.byId(actorFaction), actorPlayer)) return LeaderGate.REFUSAL;
+        return renounceClaim(actorFaction, claimId);
+    }
+
     public String spendChip(UUID actor, UUID targetFaction) {
         int chips = data.claimChips.getOrDefault(actor.toString(), 0);
         if (chips <= 0) return "You hold no claim chips. Mission trees grant them.";
+        // 1.2.5 parity (full-audit V7): the GUI target picker excludes
+        // the caller's own faction, but the text leg could spend a
+        // chip on it — pressing a claim on the caller's own heartland
+        // and consuming the chip. The manager now refuses self-targets,
+        // the same categorical refusal propose() has always carried.
+        if (actor.equals(targetFaction)) return "A faction cannot spend a claim chip on itself.";
         var target = factions.byId(targetFaction);
         if (target == null) return "No such faction.";
         String key = target.homeClaimKey();
@@ -1303,6 +1396,18 @@ public final class CrownManager {
         return "Chip spent: you now press a claim on the heartland of " + target.name() + ".";
     }
 
+    /** Leader-gated twin of {@link #spendChip} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String spendChip(UUID actorPlayer, UUID actor, UUID targetFaction) {
+        if (!isLeader(factions.byId(actor), actorPlayer)) return LeaderGate.REFUSAL;
+        return spendChip(actor, targetFaction);
+    }
+
+    /** The pretender funding step, quoted at the point of action (1.2.6 GUI-flow fix, audit S2) — fundPretender's own config read. */
+    public double pretenderFundStep() { return cfg("legitimacy.pretenders.fund-step", 100); }
+
+    /** The fabrication fee, quoted at the point of action (1.2.7 tail fix, re-audit NEW-1) — fabricate() charges through this same read, so the quote IS the charge. */
+    public double fabricationCost() { return cfg("claims.fabrication.cost", 250); }
+
     public String fundPretender(UUID funder, String pretenderId) {
         PretenderRec p = null;
         for (PretenderRec x : data.pretenders) if (x.id.equalsIgnoreCase(pretenderId)) { p = x; break; }
@@ -1314,6 +1419,12 @@ public final class CrownManager {
         p.strength = Math.min(100, p.strength + cfg("legitimacy.pretenders.fund-strength", 5));
         save();
         return "Coin reaches " + p.claimantName + "'s court-in-exile. Their claim against " + nameOf(p.faction) + " strengthens.";
+    }
+
+    /** Leader-gated twin of {@link #fundPretender} (1.2.2 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String fundPretender(UUID actorPlayer, UUID funderFaction, String pretenderId) {
+        if (!isLeader(factions.byId(funderFaction), actorPlayer)) return LeaderGate.REFUSAL;
+        return fundPretender(funderFaction, pretenderId);
     }
 
     public String joinCoalition(UUID actor, String coalitionId) {
@@ -1329,6 +1440,12 @@ public final class CrownManager {
         return "Your banner joins the coalition against " + nameOf(c.target) + ".";
     }
 
+    /** Leader-gated twin of {@link #joinCoalition} (1.2.2 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String joinCoalition(UUID actorPlayer, UUID actorFaction, String coalitionId) {
+        if (!isLeader(factions.byId(actorFaction), actorPlayer)) return LeaderGate.REFUSAL;
+        return joinCoalition(actorFaction, coalitionId);
+    }
+
     public String proposeUnitedKingdom(UUID senior) {
         UnionRec u = data.unionInvolving(senior);
         if (u == null || !u.senior.equals(senior)) return "Only the senior partner of a personal union can propose the United Kingdom.";
@@ -1341,6 +1458,12 @@ public final class CrownManager {
         notifyLeader(u.junior, nameOf(senior) + " proposes the UNITED KINGDOM — one realm, one constitution, forever. "
                 + "Your charter is archived with honour; your people keep homes, faiths and work. (/crown unite confirm)");
         return "The United Kingdom is proposed to " + nameOf(u.junior) + ". Their leader must confirm.";
+    }
+
+    /** Leader-gated twin of {@link #proposeUnitedKingdom} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String proposeUnitedKingdom(UUID actorPlayer, UUID senior) {
+        if (!isLeader(factions.byId(senior), actorPlayer)) return LeaderGate.REFUSAL;
+        return proposeUnitedKingdom(senior);
     }
 
     public String confirmUnitedKingdom(UUID junior) {
@@ -1388,6 +1511,12 @@ public final class CrownManager {
         save();
         return "The United Kingdom is proclaimed. Your people are now citizens of " + nameOf(u.senior)
                 + "; your charter is archived, your homes and faiths untouched.";
+    }
+
+    /** Leader-gated twin of {@link #confirmUnitedKingdom} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
+    public String confirmUnitedKingdom(UUID actorPlayer, UUID junior) {
+        if (!isLeader(factions.byId(junior), actorPlayer)) return LeaderGate.REFUSAL;
+        return confirmUnitedKingdom(junior);
     }
 
     // ==================================================================

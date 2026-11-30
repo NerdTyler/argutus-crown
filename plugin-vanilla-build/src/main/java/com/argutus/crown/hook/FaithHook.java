@@ -12,6 +12,7 @@ import java.util.UUID;
 import java.util.logging.Logger;
 
 /**
+ * §C10 trace: the Faith interlock — temple/holy-site reads feeding §C2 claim computation (§C10).
  * Reflective hook into ArgutusFaith (softdepend), via its public plugin
  * API (stateFaithOf / majorityFaithOf / religionName / censurePressure /
  * isHolySiteHeldBy) plus the manager's temple registry for holy-site

@@ -1,5 +1,5 @@
 name: ArgutusCrown
-version: 1.2.1-hybrid1
+version: 1.2.9-hybrid1
 main: com.argutus.crown.ArgutusCrown
 api-version: '1.21'
 author: Gord (for Argutus Gaming)
@@ -8,7 +8,7 @@ softdepend: [ArgutusFactions, ArgutusCore, ArgutusNpcs, ArgutusFaith, ArgutusCom
 commands:
   crown:
     description: ArgutusCrown hub - subjects, claims, legitimacy, war, missions, unions
-    usage: /crown [help|status|subjects|claims|war|missions|occupation|coalition|unions|charters]
+    usage: /crown [help|status|diplomacy|subjects|propose|proposals|accept|decline|release|integrate|reassert|claims|fabricate|renounce|chip|war|missions|occupation|coalition|unions|unite|fund|charters|admin]
     permission: argutuscrown.use
 permissions:
   argutuscrown.use:

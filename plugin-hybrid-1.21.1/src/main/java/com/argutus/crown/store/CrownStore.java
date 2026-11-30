@@ -9,7 +9,11 @@ import java.nio.file.StandardCopyOption;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
-/** YAML persistence for CrownData (crown.yml) — house pattern, mirrors FaithStore. */
+/**
+ * YAML persistence for CrownData (crown.yml) — house pattern, mirrors FaithStore.
+ * SPEC preamble trace: crown.yml is Crown's whole persisted state; the codec keys
+ * written here are frozen format (a rename breaks saved data, never a cleanup).
+ */
 public final class CrownStore {
     private final File file;
 

@@ -13,6 +13,7 @@ import java.util.Set;
 import java.util.logging.Logger;
 
 /**
+ * §C7 trace: this hook renders the map-mode layers §C7 specifies.
  * BlueMap marker hook for Crown's map layers. Reflective hook into the
  * BlueMap Bukkit API (de.bluecolored.bluemap.api) - no compile-time
  * dependency. One MarkerSet per Crown mode (political, estimated, ...) so

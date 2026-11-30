@@ -3,6 +3,7 @@ package com.argutus.crown.logic;
 import java.util.Collection;
 
 /**
+ * §C10 trace: the pure decision logic of the §C10 interlocks' retry discipline (SPEC preamble law).
  * Audit sweep 1.2.1 (HIGH-1) \u2014 the hook retry driver's decision
  * logic, pure and tested. Copied in semantics from ArgutusNPCs 1.4.2
  * (RetryableHook / HookRetryMath): a TRANSIENT outcome (target plugin

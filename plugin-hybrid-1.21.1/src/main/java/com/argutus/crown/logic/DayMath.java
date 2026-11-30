@@ -7,6 +7,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 
 /**
+ * §C0 trace: the daily grain — every day-counted rule in the SPEC rolls on this boundary (§C0).
  * Audit sweep 1.2.1 (MED-14) \u2014 Crown's day boundary, aligned to the
  * daily scheduler: the Crown day rolls at the configured reset
  * (04:00) in America/Detroit, NOT at UTC midnight. Previously today()

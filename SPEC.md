@@ -962,3 +962,632 @@ untouched; CharterEngine rebate-ordering nit left as audited (loss, not mint).
 - **LOW-13:** class javadoc version corrected to 1.2.1.
 - Tests: 98 → 114 per variant (HookRetryMath, DayMath,
   CrownStoreAtomic added); both variants green.
+
+## CHANGELOG — 1.2.2 / 1.2.2-hybrid1 (2026-11-29 interface-parity sweep)
+
+Fixes from `~/workspace/parity-audit-20261129.md` (Crown part:
+`~/workspace/parity-audit-parts/crown.md`) — all 17 SMALL violations;
+no locked design number or mechanic changed. The audit's headline:
+four GUI click handlers performed leader-only, faction-committing
+actions with NO leader check, where the text leg refuses non-leaders.
+
+- **Leader gates (audit #9/#15/#21/#27 — taxonomy c/f):** proposal
+  accept/decline, claim renounce, coalition join and pretender
+  funding are now gated in the GUI exactly as in text. One shared
+  predicate — `logic/LeaderGate.isLeader`, ridden by
+  `CrownManager.isLeader` (which the command's `requireLeader`
+  already used) — plus leader-gated `CrownManager` overloads
+  (`respondProposal` / `renounceClaim` / `joinCoalition` /
+  `fundPretender`, each taking the acting player) that refuse
+  non-leaders with the text leg's own sentence. The four hub click
+  handlers call the gated overloads; the ungated methods remain for
+  the command (gated upstream) and admin. Pinned by
+  `LeaderGateTest` (predicate semantics, refusal sentence, overload
+  signatures by reflection). Claim-item lore no longer promises a
+  nonexistent "Renounce below" button.
+- **Text readouts (audit #17–#20 — taxonomy a):** `/crown war`,
+  `/crown missions`, `/crown occupation` and bare `/crown coalition`
+  were pure GUI redirects; each now prints a chat readout over the
+  same manager reads as its panel (same exhaustion fog band, same
+  mission evaluation on open, same garrison math, same coalition
+  filter). The panels remain one `/crown` away.
+- **Status of another faction (audit #3):** `openStatus` is
+  parameterised by target; a "View another crown…" picker lists
+  every faction's standing, mirroring `/crown status <faction>`.
+- **World unions in the GUI (audit #23):** the Unions panel lists
+  other ACTIVE unions read-only with the full text-info fact set
+  (senior/junior, sovereign, age, strain, assent, United Kingdom),
+  mirroring `/crown unions list` + `info <faction>`.
+- **Discovery rights in the GUI (audit #38/#39):** Discovery detail
+  gains "Release first refusal" and "Buy their claim (buyclaim)"
+  buttons (holder-rendered; `CharterEngine` holder-gates both, as
+  the text leg relies on). The lore deferring to the text twin is
+  gone.
+- **Non-holder charter info (audit #29):** the Charters panel lists
+  other factions'/players' charters read-only below your own; the
+  detail view (already holder-gated for actions and discovery
+  locations) is now reachable for the public facts the text leg's
+  `/crown charters info <id>` shows anyone.
+- **Factionless hub (audit #40):** the `f == null` hub no longer
+  dead-ends on a bare BARRIER — it offers the Charters panel, the
+  PERSONAL-charter audience's home.
+- **Status causes unified (audit #2):** GUI showed 12 legitimacy
+  causes, text 5; both now read `CrownManager.STATUS_CAUSES` (12).
+- **Charter issue centre (audit #31/#32):** the GUI was here-only
+  while text accepts `[here|chunkX,chunkZ]`. The Charters panel
+  gains an "Issue centre" button: name `chunkX,chunkZ` in chat
+  (the company-id capture pattern) and every Issue button — the
+  company flow included — centres there, in the world the issuer
+  stands in; 'here' resets. Same engine, same fees, same rules.
+- **Charter tab completion (audit #32):** at
+  `/crown charters issue company <…>` the completer offered "here"
+  and no company ids; it now offers company ids from Crown's own
+  COMPANY charter records (Crown keeps no Companies registry), and
+  offers "here" at the following centre position instead.
+- Tests: 114 → 121 per variant (LeaderGateTest +7); both variants
+  carry the identical failure set as the 1.2.1 baseline on this VM —
+  the pre-existing `CharterMathTest.scanCostIsCheap` wall-clock
+  assertion (<5 ms) measuring 30–45 ms under shared-CPU throttling.
+  No parity test fails.
+
+## CHANGELOG — 1.2.9 / 1.2.9-hybrid1 (2026-11-29 code-quality pass)
+
+Tyler's order (2026-11-29 20:52): "optimize the code and make it
+legible for agents and humans" — run as the suite-wide code-quality
+pass after the audit-fix train shipped. Behaviour-preserving: no
+locked design number moved, no semantics changed, no surface
+changed; commands, permissions, config keys and persisted codec
+keys are untouched. One named behaviour-adjacent item was in scope
+(the audit-fix re-audit's Crown nit); its success paths are
+byte-identical — only failure paths learned to tell the truth.
+
+- **NAMED FIX — every money make-whole is now CHECKED.** The
+  re-audit flagged `acceptSale`'s refund branch: the buyer's charge
+  had landed, the seller-side payment failed, and the refund's
+  return value was never read — a failed refund stranded the price
+  while the buyer was told "nothing moved". The same unchecked
+  shape was swept plugin-wide; five sites changed:
+  1. `CharterEngine.acceptSale` — the refund (Vault `payPlayer` /
+     `FactionsHook.treasuryDeposit`, the rail the charge took) is
+     checked. On failure: SEVERE log naming the offer and amount,
+     and the buyer is told the refund did not land, that the money
+     is logged for staff to restore, and not to accept again until
+     they have. The "nothing moved" line is spoken only when true.
+  2. `CharterEngine.buyClaim` — the rollback deposit after a failed
+     claim transfer is checked the same way (SEVERE + honest line).
+  3. `CharterEngine.buyClaim` — the claim owner's payment, made
+     AFTER the claim has transferred, is checked. On failure the
+     buyout is reversed whole (claim transferred back, payer
+     refunded) and reported as such; if the reversal itself fails,
+     SEVERE names the stranded amount for staff to settle by hand.
+  4. `CrownManager.grantMissionReward` (TREASURY kind) — the reward
+     deposit is checked. The mission node stands complete either
+     way, so on failure: SEVERE log, and the leader's notice names
+     the unpaid reward instead of implying it landed.
+  5. `FactionsHook.transfer` — the make-whole deposit back to the
+     source treasury is checked; on failure, SEVERE names the
+     amount and both factions.
+  Deliberately left unchecked — none: every other money site in the
+  plugin already reads its result (all `chargePlayer` /
+  `treasuryWithdraw` gates, `paySellerSide`, the two bounty
+  payments and the discount rebate, whose fund ledger decrements
+  only on a checked success). Informational reads (`treasuryBalance`)
+  move no money and are out of the class by definition.
+
+- **OPTIMIZATION — the discovery poll reads each player's position
+  once.** `CharterEngine.pollDiscoveries` runs per online player on
+  a scheduler; CraftBukkit's `getLocation()` allocates a fresh
+  `Location` per call, and the poll path re-read it inside its
+  loops: twice per charter in the holder filter, up to five times
+  per structure candidate in `queryStructures`, twice per discovery
+  in `checkPacify`, twice per type in `locateFallback`, plus a
+  `getWorld()` per record. Each of the four methods now reads the
+  world/position once per invocation and reuses it — the calls are
+  synchronous, so the player cannot move mid-cycle and every value
+  read is the same one. Call arithmetic per poll cycle, before →
+  after: `getLocation()` from 2·(charters) + 5·(candidates) +
+  2·(discoveries) + 2·(types) down to 4 total (one per method).
+  Measured honestly: no wall-clock figure is claimed — the poll's
+  cost is dominated by the platform structure query, not by these
+  allocations; the win is allocation churn on a repeating timer,
+  not a headline speedup.
+  LEFT ALONE, with reasons: `CrownData`'s by-id lookups stay linear
+  scans. The collections they search (charters, discoveries,
+  subjects) are tens of records on any real server, the lists are
+  public model fields the YAML codec serializes directly, and a
+  hash index would be a second source of truth over mutable
+  records — real risk bought with negligible gain. The daily
+  cycle's per-faction stat reads (`missionStats` streaming the
+  cores ledger, `subjectsOf`) are the same shape at the same scale
+  and stay for the same reason. Coalition formation's pairwise
+  faction loop is O(F²) by design (diplomacy is pairwise), not
+  waste.
+
+- **LEGIBILITY — §-traceability completed.** Fourteen classes
+  carried no §C marker; each header now names the SPEC section it
+  serves: the hooks trace to §C10 (BlueMapHook to §C7), the surface
+  primitives (`ConfirmGate`, `ChatCapture`, `HubLayout`, `PageMath`,
+  `LeaderGate`) to §C12.11, `SubjectTypes` to §C1, `DayMath` to §C0,
+  `HookRetryMath`/`RetryableHook`/`HookRetryDriver` to §C10 + the
+  preamble's install-order law, and `CrownStore` to the preamble
+  (with the frozen-codec warning in its own header). Comment-only.
+  `ARCHITECTURE.md` added at the repo root: entry points, manager
+  map, seams, where state lives.
+  Dead code: NONE removed — the removal rule was grep proof, and
+  the proof came back empty. Every public method in `logic/` and
+  `store/` is referenced from at least one other file, and no
+  private method in the plugin is uncalled within its own file
+  (both greps run over main + test sources, both trees).
+
+- Tests: 155 → 155 per variant, no test added, removed, or edited —
+  the pass is covered by the existing suite, which pins the money
+  rails' gates (`SaleOfferMathTest`, the codec tests) and every
+  surface the poll feeds. Both variants carry the identical failure
+  set as their own 1.2.8 baselines measured the same day on this
+  VM: the sole failure is the pre-existing
+  `CharterMathTest.scanCostIsCheap` wall-clock assertion (<5 ms;
+  measured 9.30 ms vanilla / 11.72 ms hybrid at baseline under
+  shared-CPU throttling) — the known environmental flake, not
+  chased, per the standing instruction.
+
+## CHANGELOG — 1.2.8 / 1.2.8-hybrid1 (2026-11-29 shipped-code audit fix)
+
+The eight NEW findings of the fresh full audit of the shipped
+1.2.7 code (Crown part: `~/workspace/flowtrain-audit-parts/
+crown.md`) — one LARGE the earlier lenses never aimed at (the
+charter sale took the COUNTERPARTY's money) and seven SMALLs, five
+of them the price-not-shown / capture-hygiene classes resurfacing
+on surfaces the earlier fixes didn't touch. Tyler's ruling B
+(fix all 40 across the suite) applied. No locked design number
+changed; three prices that were always charged are now printed
+before they are charged, one gate now matches the rule its own
+code announced, and a sale takes two hands.
+
+- **NEW-1 (LARGE) — a charter sale is an OFFER the buyer side
+  answers; nobody's money moves on the seller's say-so.**
+  `CharterEngine.sellToPlayer`/`sellToFaction` withdrew the
+  seller-typed price directly from the buyer's purse / the buyer
+  faction's treasury in the seller's own act — no offer record, no
+  acceptance, no buyer-side confirm on either leg; the only brake
+  was the victim's balance. Both methods are gone. A sale now runs
+  on the house two-party pattern (Artifacts' ransom, post-fix):
+  the seller OPENS an offer (`offerSaleToPlayer` /
+  `offerSaleToFaction`), persisted as `model/SaleOfferRec` and
+  stamped with the opener's key; the buyer side ANSWERS it —
+  `acceptSale` / `declineSale` in the engine, gated at execution.
+  Acceptance charges the buyer's own rail (the buyer's purse, or
+  the buyer faction's treasury on its leader's answer), pays the
+  seller's side on the rail the offer's holder snapshot rides,
+  refunds the buyer whole if the payment rail fails, and only
+  then transfers the holder. The pure gate is
+  `logic/SaleOfferMath.acceptRefused`: self-answer is impossible —
+  including the leader who opened an offer answering it wearing
+  the buyer faction's hat — and the gate fails CLOSED on a blank
+  opener. NAMED CHOICES: (a) one OPEN offer per charter — opening
+  a new one voids the standing one; (b) the offer snapshots the
+  seller-side holder identity at open, and acceptance re-judges
+  the live charter against that snapshot — a charter that changed
+  hands in the meantime voids the offer, nothing moves; (c) a
+  zero-price gift still needs acceptance — the transfer itself is
+  the act, uniformly; (d) the opener may withdraw (`withdrawSale`);
+  decline and withdrawal move nothing and leave everything
+  untouched; (e) a voided charter's standing offer dies with it.
+  Surfaces: the GUI price capture now opens the offer and says so
+  before the committing keystroke; the charter's page renders the
+  standing offer (the answerer gets the answer panel — ACCEPT pays
+  / DECLINE refuses — the opener a withdraw door, the holder side
+  the fact of it); the buyer is notified at open (direct message,
+  or the buyer faction's leader). Text: `/crown charters sell`
+  opens the offer; new `offers` (the book: awaiting-you first
+  class in the line), `accept`, `decline`, `withdraw` subcommands,
+  with completion scoped to each act's acceptance set (accept/
+  decline offer only offers the caller could actually answer).
+- **NEW-2 — the text issue arm names the fee for every class.**
+  `/crown charters issue` armed blind for personal/standard/grand
+  while only the company arm named its fee. The arm message now
+  carries the class fee and its rail (purse for personal, faction
+  treasury for standard/grand), each figure read from the same
+  `classSpec` the engine charges — quote ≡ charge.
+- **NEW-3 — text `/crown fund` prints the step price first.**
+  `pretenderFundStep()` was consumed at exactly one surface (the
+  GUI Unions row); the text leg spent the step blind. The usage
+  line names the step, `/crown unions list`'s pretender lines
+  carry it, and the command states the price ahead of the charge.
+  Funding stays the SPEC-named one-click exclusion from confirms;
+  what it gains is the printed price, from the read fundPretender
+  charges.
+- **NEW-4 — reassert's cost is printed on both legs' confirms.**
+  The cost (`subjects.liberty.reassert-cost`, default 200) existed
+  at exactly one site — inside `reassert()` itself. It now has the
+  house quote accessor, `CrownManager.reassertCost()` (the
+  fabricationCost pattern), `reassert()` charges through that same
+  read, the GUI confirm screen names the figure, and the text
+  repeat-to-confirm arm names it too.
+- **NEW-5 — the GUI chat captures get the shared discipline.**
+  All four captures (union sovereign name, sell price, company id,
+  issue centre) were plain maps with no timestamp, and the plugin
+  had no PlayerQuitEvent handler anywhere: a capture armed and
+  abandoned consumed the player's next chat message whenever it
+  came — after a relog, hours or days later. The captures now ride
+  one armed-state map of pure `logic/ChatCapture.Armed` records:
+  five-minute life (the confirm screen's window), every prompt
+  names the window and the cancel word (the armed state is
+  visible), an expired capture consumes NOTHING (the message
+  posts as ordinary chat), and a new `onQuit` handler clears
+  captures and confirm routing — nothing armed survives a relog.
+- **NEW-6 — capture cancels and completions return to a panel.**
+  Only the centre capture returned to its panel; sell/company/
+  union cancels — and sell completion — stranded the player with
+  a message only. Now: sell cancel (and a bad price, and a buyer
+  gone offline) returns to the sell picker; sell completion lands
+  on the charter's page, where the standing offer renders; company
+  cancel and completion return to the Charters panel; union cancel
+  returns to the union target picker it was armed from, and union
+  completion lands on Diplomacy, where proposals live.
+- **NEW-7 — charter `renew` enforces its own stated leader rule.**
+  The leader check ran only for actors who were NOT holderSide —
+  but every member of the holding faction IS holderSide, so any
+  member could spend the faction treasury on a renewal, against
+  the code's own comment ("faction/company charters renew by
+  their leader/officer"). The gate at execution now IS the rule:
+  personal charters renew by their holder; faction charters by
+  the holding faction's leader; a directly-licensed company
+  charter (no home faction) by the officer it was issued to.
+- **NEW-8 — `charter-guest` answers when the guest has gone.**
+  The click resolved `Bukkit.getPlayerExact` and, on null, simply
+  re-rendered — a guest who logged off between render and click
+  got silence. The click now refuses honestly ("no longer online
+  — no guest was named"), as every other refusal path does.
+
+- Tests: 141 → 155 per variant (+14: SaleOfferMathTest 6,
+  ChatCaptureTest 5, SaleOfferCodecTest 3 — the consent gate, the
+  snapshot rule, the capture window, the offer codec round-trip
+  and the pre-1.2.8 store load). Both variants carry the identical
+  failure set as the 1.2.7 baseline on this VM — the pre-existing
+  `CharterMathTest.scanCostIsCheap` wall-clock assertion (<5 ms)
+  measuring 6–10 ms under shared-CPU throttling. No other test
+  fails.
+
+## CHANGELOG — 1.2.7 / 1.2.7-hybrid1 (2026-11-29 GUI-flow re-audit tail fix)
+
+The two NEW items the fresh-reader re-audit of the 1.2.6 wave
+found (Crown part: `~/workspace/gui-flow-reaudit-parts/crown.md`),
+both money with no price at the point of action. Tyler's ruling A
+(fix the tail, then ship) applied. S1 now reads fully CLOSED: the
+confirm pattern covers fabricate too, and its two deliberate
+exclusions (pretender funding, first-refusal release) stand as
+the only ones. No locked design number or mechanic changed.
+
+- **NEW-1 — fabricate confirms, at the quoted fee, on both legs.**
+  Fabrication spends `claims.fabrication.cost` (default 250) from
+  the faction treasury, and 1.2.6 left it in neither the routed
+  list nor the named exclusions: the GUI pick spent it on one
+  click and `/crown fabricate` ran it on one run, the price
+  printed nowhere. The fee now has one read —
+  `CrownManager.fabricationCost()`, the pretenderFundStep pattern —
+  and `fabricate()` charges through that same read, so the quote
+  IS the charge. GUI: the Claims panel's Fabricate button and the
+  ClaimPick rows print the fee and say a confirm follows, and the
+  `fab` dispatch routes through the house confirm screen
+  (target, claim key, cost) before the manager executes. Text:
+  `/crown fabricate` is repeat-to-confirm, its arm message naming
+  the fee. Found on the way, and fixed because the confirm
+  re-dispatch depends on it: the `fab` action embeds the claim
+  key (`fab:world:x:z`) but the dispatch split caps at three
+  parts, so the handler reassembles the full key from its two
+  halves — before, only the world segment reached the manager
+  and the GUI pick could never match a claim.
+- **NEW-2 — the company license fee is printed before the
+  committing step.** `CharterEngine.issueCompany` charges the
+  STANDARD class fee, and the GUI flow charged it after the
+  player merely typed a company name — the Charters panel button
+  and the chat prompt named no fee. The button lore now prints
+  the fee, radius and days from the same `classSpec("STANDARD")`
+  read the engine charges, and says who pays (the touched
+  faction's treasury on claimed ground; the issuer's purse on
+  claim-free frontier); the chat prompt — the last surface before
+  the committing keystroke, since the capture issues at once —
+  names the fee and the same payer rule. NAMED CHOICE: the
+  company issue keeps its 1.2.6 shape (no confirm screen — the
+  chat-named company is its second step); what it gains is the
+  price, printed before the step that commits. The text leg's
+  repeat-to-confirm arm message for a company issue names the
+  fee too.
+
+## CHANGELOG — 1.2.6 / 1.2.6-hybrid1 (2026-11-29 GUI-flow fix wave)
+
+Fixes from the GUI-flow audit of the live 1.2.5 train build (Crown
+part: `~/workspace/gui-flow-parts/crown.md`) — all 3 LARGE + 11
+SMALL items. Tyler's ruling B (fix ALL) applied. The lens was flow,
+not leg parity: can a player walk the menus without a click lying
+to them. The wave's spine is the plugin's FIRST confirmation step:
+a shared confirm screen in the GUI and repeat-to-confirm on text,
+both riding one pure state machine, `logic/ConfirmGate`. No locked
+design number or mechanic changed; three prices that were always
+charged are now printed before they are charged.
+
+- **L1 — buyclaim leaves the Back slot; Discovery detail has a
+  Back again.** `begin()` places Back at `size-5` (22 on a 27-slot
+  panel); `openDiscoveryDetail` placed buyclaim on that very slot
+  for the holder — the panel's only audience — so the panel never
+  had a Back and a habitual Back click spent treasury/personal
+  money. Panel geometry now lives in pure `logic/HubLayout`:
+  buyclaim renders at `DISCOVERY_BUYCLAIM_SLOT` (21), release at
+  20, Back keeps 22. Pinned by HubLayoutTest.
+- **L2 — claim rows open a claim; renouncing confirms.** The Claims
+  list's rows carried the renounce itself — one click, no detail
+  view, no confirm, irreversible. Rows now open a new Claim detail
+  panel (facts, as every other list's detail view), whose
+  leader-only Renounce button routes through the confirm screen;
+  the manager executes only on the confirmed re-dispatch. The text
+  twin `/crown renounce` is repeat-to-confirm (30 s).
+- **L3 — the faction picker names its flow; the CHIP pick asks.**
+  `openTargets` rendered one identical "Choose a faction" panel
+  for SUBJUGATE / PROTECTION / UNION / FABRICATE / CHIP, and in
+  CHIP mode the click spent the chip while the same click merely
+  selected in the other four. The title now names the flow, CHIP
+  rows say a confirm follows, a chip-balance item sits on the CHIP
+  panel, and the spend executes only behind the confirm screen.
+  `/crown chip` is repeat-to-confirm.
+- **S1 — a confirmation step now exists, on both legs.** GUI:
+  `CrownHub.askConfirm` + a Confirm screen (CONFIRM / Cancel,
+  five-minute life, Cancel and Back both void the ask through
+  ConfirmGate). Routed through it: claim renounce, chip spend,
+  release subject, begin integration, re-assert rule, propose /
+  confirm the United Kingdom, join coalition, charter issue
+  (PERSONAL / STANDARD / GRAND — the fee), charter renew, buyclaim,
+  and proposal ACCEPT (decline stays one click: refusal is the safe
+  direction; the COMPANY issue already takes a second step through
+  its chat-named company). Text: repeat-to-confirm on the same
+  verbs (`accept`, `release`, `integrate`, `reassert`, `renounce`,
+  `chip`, `coalition join`, `unite` both steps, `charters issue`,
+  `charters renew`, `charters buyclaim`), with a help line saying
+  so. Deliberately NOT confirmed: pretender funding (a repeatable
+  step purchase whose price S2 now prints — each click is an
+  informed spend of a known amount) and first-refusal release
+  (a relinquish whose compensation flows TO the holder; the audit
+  did not name it).
+- **S2 — the pretender funding step is printed at the click.**
+  Unions lore now reads the step from the new
+  `CrownManager.pretenderFundStep()` (config
+  `legitimacy.pretenders.fund-step`, default 100) — the figure was
+  stated nowhere in the panel while repeat clicks kept spending it.
+- **S3 — the renewal charge is printed at the click.** Charter
+  detail's Renew lore quotes the new
+  `CharterEngine.renewalQuote()` (class fee × renewal factor —
+  renew()'s own formula) instead of only "the renewal factor",
+  and the confirm screen restates it.
+- **S4 — the buyclaim price is printed at the click.** Discovery
+  detail lore and the confirm screen quote the new
+  `CharterEngine.buyClaimQuote()` (the current claim-price tier by
+  the owner's claim count — buyClaim()'s own formula) instead of
+  only "at the cost they paid for it".
+- **S5 — United Kingdom actions return to Unions.** The `do:`
+  handler re-opened Diplomacy after EVERY action, including
+  `unite-propose` / `unite-confirm` / `unite-assent`, which are
+  clicked from the Unions panel. UK actions now land back in
+  Unions; subject actions still land in Diplomacy.
+- **S6 — the Types panel echoes its target and speaks in the
+  seeker's voice under PROTECTION.** Title is now "Choose the
+  bond — <faction>"; under PROTECTION the three bond lores are
+  written from the clicker's side ("You fight beside X, and pay
+  steady tribute" …) instead of the overlord's.
+- **S7 — the Claims panel explains its empty state.** With no
+  claims and no fabrications it renders the same explanation the
+  text leg prints ("History, holy ground, missions and forgery
+  provide them…") instead of a bare grid.
+- **S8 — unname a guest acts on the record. NAMED CHOICE: the
+  record wins over the session.** Guest rows render from stored
+  UUIDs, but removal resolved `Bukkit.getPlayer(uuid)` — online
+  only — and silently did nothing for an offline guest. New
+  `CharterEngine.removeGuest(actor, discoveryId, UUID)` overload
+  removes by the stored UUID and reports honestly (including "was
+  not named"); the GUI handler and the text `unguest` (which now
+  also resolves a played-before offline name) both ride it.
+- **S9 — proposal rows promise only what the viewer can do.**
+  Incoming rows print "Click to accept · shift-click to decline"
+  only for leaders; a member's row reads "Your leader answers
+  proposals", matching the plugin's role signposting elsewhere.
+- **S10 — Back returns to the parent panel.** `begin()` records a
+  per-panel back action (new `backOf` map, dispatched through the
+  same switch): Subject → Diplomacy, Targets → Diplomacy or
+  Claims by flow, Types → its Targets picker, ClaimPick and the
+  new Claim detail → Claims, StatusPicker → Status, CharterDetail
+  → Charters, Discoveries → its CharterDetail, DiscoveryDetail →
+  its Discoveries, SellPicker → its CharterDetail, GuestPicker →
+  its DiscoveryDetail. Hub-level panels still back to the hub.
+  Click dispatch was extracted from onClick into `dispatch()` so
+  Back and the confirm screen re-enter the identical switch.
+- **S11 — outgoing proposal rows are displays, not buttons.**
+  They render with plain `setItem` (the War/Missions convention)
+  instead of carrying an action that only re-renders.
+- Tests: 141 per variant (129 baseline + 12 new: ConfirmGateTest
+  9 — grant-requires-ask, execute-exactly-once, the renounce and
+  chip confirm shapes end to end, cancel, expiry, repeat-to-confirm
+  windows, key independence; HubLayoutTest 3 — back-slot geometry
+  and the L1 collision pins). Both variants: sole failure the
+  pre-existing `CharterMathTest.scanCostIsCheap` wall-clock flake
+  on untouched CharterMath code (25.4 ms vanilla / ~15–51 ms across
+  runs against the <5 ms assertion on this throttled VM — the same
+  flake recorded in every wave since 1.2.1, not chased).
+
+## CHANGELOG — 1.2.5 / 1.2.5-hybrid1 (2026-11-29 full-audit parity fix wave)
+
+Fixes from the full interface-parity audit of the final shipping
+tree (Crown part: `~/workspace/parity-fullaudit-parts/crown.md`) —
+all nine grouped SMALL items (V1–V10 lines; V7/V8 grouped). Tyler's
+ruling B (fix ALL) applied: no item deferred. No locked design
+number or mechanic changed; one manager rule was aligned to the
+GUI's stricter leg (V7's self-chip refusal).
+
+- **V1 — text status prints the pretender's foreign funding.**
+  `CrownCommand.status()` showed claimant + strength only; it now
+  carries `fundingTotal`, the datum the GUI status item (slot 45)
+  has always printed.
+- **V2 — text subjects marks a running integration.** Each subject
+  line in `CrownCommand`'s subjects readout now appends
+  "integration under way" when `integrationStartDay >= 0` — the
+  marker the Diplomacy subject rows show.
+- **V3 — fabrications in progress have a text readout.**
+  `/crown claims` now lists the caller's running fabrications
+  (target faction, claim key, completion day) from the same
+  `CrownData.fabrications` records the GUI Claims window pages —
+  previously a text player learned the duration once, at start.
+- **V4 — world pretenders have a text readout.** `/crown unions
+  list` now also prints every ACTIVE pretender against other
+  factions (id, claimant, target, claim strength, foreign funding)
+  — the set the GUI Unions window presents, with the id `fund`
+  takes. Own-faction pretenders stay on `status`, as before. The
+  `fund` usage hint now points at `unions list`.
+- **V5 — text charter list is the GUI's combined list.** The old
+  filter's first condition was dead code and its second skipped
+  every non-held charter unconditionally. `charters list` now
+  walks held charters first (unchanged line), then every non-held
+  charter as a public row (holder, region, state, expiry,
+  discovery + prospect counts — the GUI public row's fields).
+- **V6 — discovery guest rosters read back on text.** The holder
+  discovery lines in `charters info` and the `charters discoveries`
+  readout print guest NAMES (one shared `guestNames` helper in
+  CrownCommand, resolving the stored UUIDs as the GUI detail panel
+  does) instead of the bare count. Guest data stays holder-only,
+  exactly where it was holder-only before.
+- **V7 — completion offers each act's acceptance set; the manager
+  refuses a self-chip.** Extending PD-3 to the four verbs it did
+  not cover: `propose` (arg 3) and `fabricate`/`chip` (arg 2) no
+  longer offer the caller's own faction (the GUI target picker
+  excludes it); `release`/`integrate`/`reassert` (arg 2) offer
+  only the caller's own subjects — per act, only the subset the
+  manager's own refusals leave standing (integration excludes a
+  UNION partner; reassert offers only REBELLING subjects). AND
+  the rule fix: `CrownManager.spendChip` now refuses a self-target
+  outright ("A faction cannot spend a claim chip on itself.") —
+  before, the text leg could spend a chip pressing a claim on the
+  caller's own heartland, a target the GUI cannot select.
+- **V8 — GUI leader actions re-judge leadership at execution.**
+  Nine new actor-aware overloads in CrownManager, mirroring the
+  1.2.2 gated twins (respondProposal / renounceClaim /
+  fundPretender / joinCoalition): `propose`, `releaseSubject`,
+  `startIntegration`, `reassert`, `fabricate`, `spendChip`,
+  `proposeUnitedKingdom`, `confirmUnitedKingdom`,
+  `grantWarAssent` — each refuses a non-leader with
+  `LeaderGate.REFUSAL`, the text leg's sentence. CrownHub's click
+  paths (type picker, the union sovereign chat capture, the CHIP
+  target click, the claim picker, and all six `do:` actions) call
+  the gated overloads. Render gates unchanged; the ungated methods
+  stay for the command (which gates via requireLeader) and admin.
+  The stale-panel exposure — leader renders a panel, loses
+  leadership, clicks — now meets the same refusal as text.
+- **V9 — plugin.yml usage lists all 24 verbs** (was 10): help,
+  status, diplomacy, subjects, propose, proposals, accept,
+  decline, release, integrate, reassert, claims, fabricate,
+  renounce, chip, war, missions, occupation, coalition, unions,
+  unite, fund, charters, admin.
+- **V10 — text proposals print the bond terms and expiry.** Each
+  PENDING line (incoming and outgoing) now carries the offered
+  bond — "as <subjectType>" or "sovereign <name>" — and
+  "expires day <n>", the fields the GUI proposal rows print.
+- Tests: 129 per variant, unchanged count (the fixes live in the
+  Bukkit-coupled command/hub/manager layer the logic suite does
+  not reach; no pure-logic surface moved). Hybrid: 129/129 PASS.
+  Vanilla: 129 run, sole failure the pre-existing
+  `CharterMathTest.scanCostIsCheap` wall-clock flake on untouched
+  baseline code (19.5 ms on the strict run, 5.29 ms against the
+  <5 ms assertion on the packaging run — the same timing flake
+  recorded in every wave since 1.2.1, not chased). No parity test
+  fails on either variant.
+
+## CHANGELOG — 1.2.4 / 1.2.4-hybrid1 (2026-11-29 pre-deploy parity fix wave)
+
+Fixes from the pre-deploy parity audit (Crown part:
+`~/workspace/parity-predeploy-parts/crown.md`) — 12 NEW SMALL items:
+seven grouped silent GUI truncations (PD-C1…PD-C7), one unvalidated
+text argument (PD-1), one help omission (PD-2) and one grouped
+completion over-offer (PD-3). The audit verified every consequential
+gate already executes in shared manager/engine code on both legs;
+no gate moved and no locked design number or mechanic changed.
+
+- **PD-C1…PD-C7 — no silent truncation anywhere in the hub.** Every
+  capped list/picker now pages on one shared pattern: pure
+  `logic/PageMath` (page count / clamp / slice bounds, pinned by
+  `PageMathTest` — slices tile the whole collection with no gap and
+  no overlap) plus a Prev / page-indicator / Next furniture helper
+  in `CrownHub`; per-panel slot maps page with their panels, and a
+  fresh entry into a panel restarts its lists at page one while page
+  turns and in-panel actions keep the page. Panels covered: charters
+  list (held + non-held as ONE combined paged list, yours first —
+  the old shared counter dropped every charter past the 36th),
+  diplomacy (subjects 24/page and proposals 14/page in independent
+  windows — a subject past the old 27 cap again reaches
+  release/integrate/reassert), the status/target/claim pickers
+  (42/page), claims + fabrications (33 + 9/page), war (42/page),
+  occupation held + lost-land rows (33 + 8/page — the garrison bill
+  still sums ALL held records, as on the text leg), coalitions
+  (42/page), unions (world unions 17/page and pretenders 16/page in
+  SEPARATE windows — pretenders can no longer be starved to zero
+  slots by a crowded world list), charter discoveries + prospects
+  (33 + 9/page), discovery-detail guests (8/page — the 9th guest can
+  again be unnamed from the GUI), the sell picker (players 24/page,
+  factions 18/page) and the guest picker (42/page). Every text twin
+  was already uncapped; the GUI now reaches the same sets.
+- **PD-1 — propose subject type validated in the manager.**
+  `/crown propose subjugate|protection <faction> <type>` passed any
+  token into `CrownManager.propose`, which stored it verbatim — a
+  bond of type BANANA was creatable by text only. The lawful set now
+  lives in one home, `logic/SubjectTypes` (VASSAL / TRIBUTARY /
+  PUPPET — the picker's and completer's own set; the completer now
+  reads the shared constant too), and `propose` refuses an unknown
+  type for SUBJUGATION/PROTECTION with the reason, before any record
+  is written. Pinned by `SubjectTypesTest`.
+- **PD-2 — help lists unguest.** The charters help line named
+  `guest` but hid `unguest`, although the parser, completion, the
+  fallback usage line and the GUI click path all carry it. Help now
+  lists it beside guest.
+- **PD-3 — completion offers only ids the manager would accept
+  from this caller.** `accept`/`decline` completion offered every
+  PENDING proposal (including outgoing and other factions'); it now
+  offers only proposals addressed to the caller's faction — the set
+  `respondProposal` accepts and the GUI renders answerable.
+  `coalition join` completion offered every open coalition; it now
+  offers only ones the caller's faction is invited to — the set
+  `joinCoalition` accepts. `fund` completion offered every ACTIVE
+  pretender, including the one against the caller's own faction,
+  which `fundPretender` refuses outright and the GUI never renders;
+  it is no longer offered. No gate changed — the manager refused
+  safely underneath throughout; the divergence was completion-only.
+- Tests: 124 → 129 per variant (PageMathTest +3, SubjectTypesTest
+  +2); failure set identical to the untouched 1.2.3 baseline on this
+  VM — the pre-existing `CharterMathTest.scanCostIsCheap` wall-clock
+  flake only (measured 8.6 ms on the baseline run; the vanilla
+  post-fix run passed it, the hybrid post-fix run measured 6.5 ms —
+  the same timing assertion on the same throttled VM). No parity
+  test fails.
+
+## CHANGELOG — 1.2.3 / 1.2.3-hybrid1 (2026-11-29 parity re-audit mop-up)
+
+Fixes from `~/workspace/parity-reaudit-20261129.md` (Crown part:
+`~/workspace/parity-reaudit-parts/crown.md`) — the re-audit verified
+16 of the 17 1.2.2 closures and left two SMALL items; both fixed
+here. No locked design number or mechanic changed.
+
+- **Charter public facts in the GUI (re-audit #13, residual):**
+  `/crown charters info <id>` prints a charter's discovery count
+  and prospect count to anyone, but the 1.2.2 GUI views — the
+  non-holder list item and the detail header — carried neither.
+  Both now show `Discoveries: N · Prospects: M`. The prospect
+  filter rule (prospect lines are `charterId|…`) now lives in one
+  home, `CrownData.prospectsOf`, which the text leg's info readout
+  also calls (replacing its inline stream filter) — same read,
+  both legs, beside the existing `discoveriesOf`. Pinned by
+  `CharterFactsTest` (per-charter counts, the `|` boundary —
+  `CH-1` never captures `CH-12`'s lines — and the empty case).
+- **Charter info completion scope (re-audit N1, new):**
+  `/crown charters info <id>` tab completion was lumped with the
+  holder-only actions (`renew`/`discoveries`/`sell`), so it offered
+  only charters the player holds — hiding precisely the non-holder
+  ids the public info read (and the GUI's all-charters list) exists
+  to inspect. `info` completion now offers every charter id;
+  `renew`/`discoveries`/`sell` keep their holder scoping.
+- Tests: 121 → 124 per variant (CharterFactsTest +3); the failure
+  set is unchanged from the 1.2.2 baseline on this VM — the
+  pre-existing `CharterMathTest.scanCostIsCheap` wall-clock flake
+  only. No parity test fails.
