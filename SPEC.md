@@ -1591,3 +1591,131 @@ here. No locked design number or mechanic changed.
   set is unchanged from the 1.2.2 baseline on this VM — the
   pre-existing `CharterMathTest.scanCostIsCheap` wall-clock flake
   only. No parity test fails.
+
+## §C13 Cross-server standings shards (Tyler's order via the shard-fix train, 2026-12-06; IMPLEMENTED in ArgutusCrown 1.2.10)
+
+### C13.1 The split
+
+`crown.yml` mixed two kinds of state that can never share one file
+across two servers: GLOBAL per-faction standings (which both servers
+must agree on) and WORLD-LOCAL state (chunk claims and occupations
+keyed to physical world chunks, which are meaningless off their own
+world). The global half now lives in per-faction shards in a SHARED
+directory; the local half stays in `crown.yml` exactly as before,
+minus the migrated keys.
+
+GLOBAL (sharded — faction-keyed standing, no world/chunk/coordinate
+references anywhere in the value):
+
+- `prestige`, `infamy`, `exhaustion` — the faction's three standing numbers.
+- `claimChips` — the faction's diplomatic claim-chip count.
+- `leaderHistory` + `leaderSince` — current leader and the day they took over.
+- `legitimacyEvents` — the §C4 ledger, sliced per faction (legitimacy
+  is still DERIVED from these lines and nothing else; the derivation
+  now runs over the merged cross-server ledger).
+
+LOCAL (stays in `crown.yml`): `claims`, `occupations`, `lostClaims`,
+`cores`, `lastOwner`, `prospects`, `rebatedClaims` (chunk/coordinate
+keyed); `subjects`, `pretenders`, `coalitions`, `unions`, `proposals`,
+`fabrications`, `charters`, `saleOffers`, `discoveries`, `casusBelli`,
+`warDeclarations`, `warsEnded`, `warWatch`, `warAssents`,
+`archivedCharters`, `missions`, `monuments`, `claimantPool`,
+`weeklyMarks` (bilateral records, war state, world-observed records —
+restraint rule: nothing moves unless it is plainly faction-keyed
+standing with no world references); `bountyFund` (a single global
+scalar, not per-faction — it cannot shard by faction); the sequence
+counters (`claimSeq`, `proposalSeq`, `pretenderSeq`, `coalitionSeq`,
+`charterSeq`, `discoverySeq`, `saleOfferSeq`) and `lastDailyDate` /
+`catchUpDone` (per-server bookkeeping).
+
+### C13.2 Shard layout and the revision protocol
+
+- Config: `standings.shared-dir: "shared/crown-standings"`, resolved
+  against the server data root exactly like Faith's
+  `registry.shared-dir` (§F15) — `/data/shared/crown-standings` in
+  the containers, reached by both servers through the shared mount.
+- One file per faction: `<sharedDir>/<factionId>.yml`, a flat record
+  (`faction`, `revision`, `prestige`, `infamy`, `exhaustion`,
+  `claimChips`, `leader`, `leaderSince`, `legitimacyEvents`).
+- Writes are revision-checked: read the existing shard → compare its
+  revision with the caller's expected revision → on match, copy the
+  old shard to `<factionId>.yml.bak` and write revision+1 via temp
+  file + atomic rename. A mismatch REFUSES; the caller reloads,
+  re-merges against the freshest shard, and retries once.
+- A shard that fails to parse falls back to its `.bak`; if both
+  fail, the corrupt file is quarantined to `.corrupt-<millis>` and
+  the faction reads as absent (never overwritten, never half-parsed).
+
+### C13.3 Runtime merge (delta, not snapshot)
+
+Each server keeps the last shard state it synced per faction (its
+baseline). Every `CrownManager.save()` — and the head of the daily
+cycle — flushes: the server's change since baseline is a DELTA,
+applied onto the shard's CURRENT state under the revision-checked
+write, and the merged result folds back into memory. Simultaneous
+gains on both servers add; neither server's stale snapshot can
+overwrite the other's newer shard. New legitimacy ledger lines
+(present locally, absent from baseline) union onto the shard's
+lines with exact-line dedupe. The leader pair moves only on a
+succession this server observed that the shard has not already
+recorded at an equal-or-later day. Infamy / exhaustion / claim
+chips floor at 0 after a delta lands.
+
+### C13.4 One-time migration (idempotent, at first enable)
+
+When the local `crown.yml` still contains global fields and no
+migration marker stands:
+
+1. FIRST, `crown.yml` is copied to
+   `crown.yml.bak-<yyyyMMdd-HHmmss>-preshard` in the data dir.
+2. Per faction: no shard → the local record becomes the shard at
+   revision 1 (CREATED). Shard exists (the other server migrated
+   first) → MERGE: every numeric standing takes the MAX of local vs
+   shard (standings are reputation, not currency — no double-spend
+   exists to prevent); the legitimacy ledger is unioned and
+   de-duplicated by full line; the leader pair is non-numeric, so on
+   conflict the SHARD's pair (first writer) wins whole. Shard-only
+   factions are ADOPTED into the local picture untouched.
+3. EVERY faction decision — values on both sides, the rule applied,
+   the winner, and the losing value — goes to the server log AND is
+   appended to `shard-migration-report.txt` in the plugin data dir
+   under a timestamped header.
+4. The migrated global fields are stripped from `crown.yml`
+   (`CrownStore.save` omits them whenever the marker stands) and the
+   persistent marker `standingsMigrated: true` is written. A second
+   boot is a no-op. The merge itself is also convergent: if the
+   marker were ever lost, re-running it against the shards changes
+   nothing (MAX/union of identical values).
+
+Known live case, decided by this law: Argutus prestige reads 25.0
+on vanilla and 10.0 on hybrid. Whichever server migrates second
+merges MAX → the shard carries 25.0, and 10.0 is logged as the
+losing value in the migration report.
+
+If the shared dir cannot be resolved at enable, Crown logs
+`standings shards UNAVAILABLE` and runs local-only exactly as
+before the split (marker cleared, globals stay in crown.yml, the
+migration retries next boot).
+
+## CHANGELOG — 1.2.10 / 1.2.10-hybrid1 (2026-12-06, §C13 standings shard split)
+
+- **Standings sharded (§C13):** `prestige`, `infamy`, `exhaustion`,
+  `claimChips`, `leaderHistory`, `leaderSince` and the per-faction
+  `legitimacyEvents` slices moved out of `crown.yml` into per-faction
+  shards under `standings.shared-dir` (default
+  `shared/crown-standings`), with revision-checked writes, `.bak`
+  fallback, and delta-merge runtime sync on every save. New code:
+  `model/StandingRec`, `logic/StandingMerge`, `store/StandingsStore`,
+  `store/StandingsMigration`; `CrownStore` strips the global keys
+  once `standingsMigrated` stands. One-time migration with pre-shard
+  backup, MAX/union/first-writer merge law, and a full decision
+  report (`shard-migration-report.txt` + log). No mechanic or design
+  number changed; legitimacy is still derived from the ledger alone
+  (§C4) — the ledger is now the merged cross-server one.
+- Tests: 155 → 175 per variant (+20: StandingMergeTest 8,
+  StandingsStoreTest 6, StandingsMigrationTest 6 — MAX semantics,
+  history union/dedupe, leader first-writer, revision refusal/bump,
+  .bak fallback, two-server merge of the live 25.0-vs-10.0 case,
+  strip+marker idempotency). Full-suite runs on this VM show the
+  pre-existing `CharterMathTest.scanCostIsCheap` wall-clock flake
+  only; it passes on isolated re-run on both variants.

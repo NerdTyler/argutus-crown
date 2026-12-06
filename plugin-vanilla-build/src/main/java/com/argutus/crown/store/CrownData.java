@@ -81,6 +81,11 @@ public final class CrownData {
 
     public String lastDailyDate = "";
     public boolean catchUpDone;
+    // §C13: persistent migration marker — true once this server's
+    // global standings have been sharded into the shared standings
+    // directory. CrownStore omits the global fields from crown.yml
+    // whenever this stands, so the migration can never re-run.
+    public boolean standingsMigrated;
     public int claimSeq, proposalSeq, pretenderSeq, coalitionSeq;
 
     // ---- lookups ----
@@ -305,6 +310,7 @@ public final class CrownData {
         m.put("discoverySeq", discoverySeq);
         m.put("lastDailyDate", lastDailyDate);
         m.put("catchUpDone", catchUpDone);
+        m.put("standingsMigrated", standingsMigrated);
         m.put("claimSeq", claimSeq);
         m.put("proposalSeq", proposalSeq);
         m.put("pretenderSeq", pretenderSeq);
@@ -361,6 +367,7 @@ public final class CrownData {
         d.discoverySeq = intOf(m.get("discoverySeq"));
         d.lastDailyDate = m.get("lastDailyDate") == null ? "" : String.valueOf(m.get("lastDailyDate"));
         d.catchUpDone = Boolean.TRUE.equals(m.get("catchUpDone"));
+        d.standingsMigrated = Boolean.TRUE.equals(m.get("standingsMigrated"));
         d.claimSeq = intOf(m.get("claimSeq"));
         d.proposalSeq = intOf(m.get("proposalSeq"));
         d.pretenderSeq = intOf(m.get("pretenderSeq"));

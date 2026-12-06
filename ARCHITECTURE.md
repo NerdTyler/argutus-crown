@@ -60,7 +60,18 @@ made in one tree and mirrored verbatim to the other.
   charters, discoveries, sale offers, the bounty-fund ledger figure,
   string-ledger lines for legitimacy events / cores / war assents).
 - `store/CrownStore` — YAML persistence to `crown.yml` (atomic
-  save). Its codec keys are frozen format.
+  save). Its codec keys are frozen format. Since 1.2.10 (§C13)
+  `crown.yml` carries the WORLD-LOCAL half only.
+- `store/StandingsStore` + `model/StandingRec` — the GLOBAL
+  per-faction standings (prestige, infamy, exhaustion, claim chips,
+  leader history, the per-faction legitimacy ledger slices) as
+  per-faction shards in the shared directory named by
+  `standings.shared-dir` (default `shared/crown-standings`, resolved
+  against the server data root). Revision-checked writes with a
+  `.bak` fallback; `logic/StandingMerge` holds the merge law
+  (migration MAX/union/first-writer, runtime delta-merge) and
+  `store/StandingsMigration` the one-time, fully reported migration
+  out of the pre-1.2.10 monolith.
 - Crown persists NO faction money: treasuries live in Factions,
   purses in Vault. The one money figure Crown owns is the bounty
   fund ledger (`CrownData.bountyFund`) — fees in, bounties/rebates

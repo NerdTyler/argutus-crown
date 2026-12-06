@@ -26,8 +26,12 @@ import com.argutus.crown.model.PretenderRec;
 import com.argutus.crown.model.ProposalRec;
 import com.argutus.crown.model.SubjectRec;
 import com.argutus.crown.model.UnionRec;
+import com.argutus.crown.logic.StandingMerge;
+import com.argutus.crown.model.StandingRec;
 import com.argutus.crown.store.CrownData;
 import com.argutus.crown.store.CrownStore;
+import com.argutus.crown.store.StandingsMigration;
+import com.argutus.crown.store.StandingsStore;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.java.JavaPlugin;
@@ -76,6 +80,12 @@ public final class CrownManager {
     private CrownStore store;
     private CrownData data;
     private HookRetryDriver hookDriver;
+    // §C13: the shared standings shards + this server's last-synced
+    // shard state per faction (the delta-merge baseline). Null/false
+    // when the shared dir cannot be resolved - Crown then runs
+    // local-only exactly as before the split, and says so in the log.
+    private StandingsStore standings;
+    private final Map<String, StandingRec> standingBaseline = new HashMap<>();
 
     // Transient (never persisted): United Kingdom double-confirmation window.
     private final Map<UUID, Long> unitePending = new HashMap<>(); // seniorId -> epoch day proposed
@@ -95,6 +105,7 @@ public final class CrownManager {
     public void enable() {
         store = new CrownStore(plugin.getDataFolder());
         data = store.load();
+        initStandings();
         if (!data.catchUpDone) catchUp();
         registerVetoes();
         refreshMapModes();
@@ -143,8 +154,110 @@ public final class CrownManager {
     }
 
     public void save() {
+        // §C13: every save first flushes the global standings through
+        // the revision-checked shard merge, so the other server's
+        // gains are pulled in (and ours pushed) on the same cadence
+        // Crown already saves at.
+        flushStandings();
         try { store.save(data); }
         catch (Exception e) { plugin.getLogger().warning("Crown save failed: " + e.getMessage()); }
+    }
+
+    // ------------------------------------------------------------------
+    // §C13 standings shards: enable-time migration + runtime sync
+    // ------------------------------------------------------------------
+
+    /**
+     * Resolve the shared standings dir (config standings.shared-dir,
+     * relative to the server data root — the Faith §F15 pattern),
+     * run the one-time migration when the local crown.yml still
+     * carries globals and no marker stands, and adopt the shard
+     * picture as this server's sync baseline. A second boot (marker
+     * present, globals stripped) skips the migration entirely and
+     * simply adopts the shards.
+     */
+    private void initStandings() {
+        try {
+            String dir = plugin.getConfig().getString("standings.shared-dir", "shared/crown-standings");
+            File root = new File(dir);
+            if (!root.isAbsolute())
+                root = new File(plugin.getDataFolder().getParentFile().getParentFile(), dir);
+            standings = new StandingsStore(root, plugin.getLogger());
+            boolean migratedNow = false;
+
+            if (!data.standingsMigrated && StandingsMigration.hasGlobals(data)) {
+                // (a) Preserve the pre-shard local file BEFORE anything is stripped.
+                File live = store.file();
+                if (live.exists()) {
+                    String stamp = java.time.LocalDateTime.now()
+                            .format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss"));
+                    File bak = new File(plugin.getDataFolder(), "crown.yml.bak-" + stamp + "-preshard");
+                    java.nio.file.Files.copy(live.toPath(), bak.toPath(),
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                    plugin.getLogger().info("ArgutusCrown §C13: pre-shard backup written to " + bak.getName());
+                }
+                // (b) Migrate / merge, logging every faction decision.
+                List<String> report = StandingsMigration.run(data, standings,
+                        line -> plugin.getLogger().info("ArgutusCrown §C13 migration: " + line));
+                StandingsMigration.appendReportFile(plugin.getDataFolder(), report);
+                // (c) Marker + stripped local file (CrownStore.save omits the global keys).
+                data.standingsMigrated = true;
+                migratedNow = true;
+                plugin.getLogger().info("ArgutusCrown §C13: standings migration complete - "
+                        + report.size() + " decision line(s); full report in shard-migration-report.txt");
+            } else {
+                // Already migrated (or a fresh install): adopt the shard picture.
+                for (StandingRec r : standings.loadAll().values()) StandingsStore.apply(data, r);
+                if (!data.standingsMigrated) {
+                    data.standingsMigrated = true;
+                    plugin.getLogger().info("ArgutusCrown §C13: no local globals to migrate - standings shards adopted, marker set.");
+                }
+            }
+            standingBaseline.clear();
+            for (StandingRec r : standings.loadAll().values()) standingBaseline.put(r.factionId, r.copy());
+            // Persist the marker + stripped crown.yml NOW (direct
+            // store write, not save(): the baselines were just set
+            // from the shards, and memory already equals the shards,
+            // so no flush may run against a stale baseline here).
+            if (migratedNow) store.save(data);
+            plugin.getLogger().info("ArgutusCrown §C13: standings shards ACTIVE at " + root
+                    + " (" + standingBaseline.size() + " faction shard(s))");
+        } catch (Exception e) {
+            standings = null;
+            plugin.getLogger().warning("ArgutusCrown §C13: standings shards UNAVAILABLE (" + e.getMessage()
+                    + ") - running local-only; standings stay in crown.yml and the migration retries next boot.");
+            data.standingsMigrated = false;
+        }
+    }
+
+    /**
+     * The runtime sync: for every faction this server knows (locally
+     * or from its baseline), delta-merge the local standing onto the
+     * shard's current state under the revision-checked write, then
+     * fold the merged result back into memory and advance the
+     * baseline. Factions that exist only in shards are adopted.
+     * Called from save() and at the head of the daily cycle.
+     */
+    public void flushStandings() {
+        if (standings == null || data == null) return;
+        try {
+            Set<String> ids = new HashSet<>();
+            ids.addAll(StandingsStore.factionIdsOf(data));
+            ids.addAll(standingBaseline.keySet());
+            ids.addAll(standings.loadAll().keySet());
+            for (String id : ids) {
+                StandingRec local = StandingsStore.extract(data, id);
+                StandingRec base = standingBaseline.getOrDefault(id, new StandingRec(id));
+                StandingRec written = standings.update(id, disk -> StandingMerge.applyDelta(disk, base, local));
+                if (written != null) {
+                    StandingsStore.apply(data, written);
+                    standingBaseline.put(id, written.copy());
+                }
+            }
+        } catch (Exception e) {
+            plugin.getLogger().warning("ArgutusCrown §C13: standings flush failed (" + e.getMessage()
+                    + ") - local state kept; the next save retries.");
+        }
     }
 
     public CrownData data() { return data; }
@@ -304,6 +417,7 @@ public final class CrownManager {
     }
 
     private boolean runDailyBody() {
+        flushStandings();   // §C13: judge the day on the merged cross-server standings picture
         long now = today();
         List<FactionsHook.FactionInfo> all = factions.allFactions();
         Map<UUID, FactionsHook.FactionInfo> byId = new HashMap<>();

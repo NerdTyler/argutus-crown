@@ -4,6 +4,17 @@
 timezone: "America/Detroit"
 daily-reset-time: "04:00"        # subjects/exhaustion/legitimacy/occupation processed here, Detroit time
 
+standings:
+  # §C13: GLOBAL per-faction standings (prestige, infamy, exhaustion,
+  # claim chips, leader history, the legitimacy event ledger) live in
+  # per-faction shards in this SHARED directory — one file per faction,
+  # revision-checked writes — so both servers read and merge the same
+  # standings. The path is relative to the server data root (the same
+  # resolution as Faith's registry.shared-dir): in the containers it
+  # resolves to /data/shared/crown-standings. Everything world-local
+  # (claims, occupations, charters, wars) stays in crown.yml.
+  shared-dir: "shared/crown-standings"
+
 subjects:
   # Tribute is auto-transferred daily from the subject treasury to the overlord.
   tribute-base-vassal: 25        # + tribute-per-claim per subject claim

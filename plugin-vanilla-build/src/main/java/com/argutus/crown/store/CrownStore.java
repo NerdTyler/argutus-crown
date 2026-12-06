@@ -19,28 +19,52 @@ public final class CrownStore {
 
     public CrownStore(File dataFolder) { this.file = new File(dataFolder, "crown.yml"); }
 
+    /** The live crown.yml (the §C13 migration backs this file up before stripping it). */
+    public File file() { return file; }
+
+    /** §C13: the global standing keys that live in shards once migrated — never in crown.yml again. */
+    static final String[] GLOBAL_KEYS = {"prestige", "infamy", "exhaustion", "claimChips",
+            "leaderHistory", "leaderSince", "legitimacyEvents"};
+
     @SuppressWarnings("unchecked")
     public CrownData load() {
         if (!file.exists()) return new CrownData();
         YamlConfiguration y = YamlConfiguration.loadConfiguration(file);
         Map<String, Object> m = new LinkedHashMap<>();
+        // 1.2.11: EVERY key save() writes must be read back here — the
+        // pre-1.2.11 load() omitted charters, saleOffers, discoveries,
+        // casusBelli, prospects, rebatedClaims, warDeclarations,
+        // bountyFund, warAssents, archivedCharters and the
+        // charter/discovery/saleOffer seq counters, so those records
+        // silently vanished on every reboot. The key sets below mirror
+        // CrownData.toMap() exactly (the §C13 GLOBAL_KEYS are read too:
+        // a pre-migration crown.yml still carries them, and the shard
+        // layer applies over them at enable — see CrownManager).
         for (String key : new String[]{"subjects", "claims", "occupations", "pretenders", "coalitions",
-                "unions", "proposals", "fabrications"}) m.put(key, y.getMapList(key));
+                "unions", "proposals", "fabrications", "charters", "saleOffers", "discoveries"})
+            m.put(key, y.getMapList(key));
         for (String key : new String[]{"exhaustion", "infamy", "prestige", "claimChips",
-                "leaderHistory", "leaderSince", "lastOwner", "weeklyMarks"}) {
+                "leaderHistory", "leaderSince", "lastOwner", "weeklyMarks", "warDeclarations"}) {
             var sec = y.getConfigurationSection(key);
             Map<String, Object> inner = new LinkedHashMap<>();
             if (sec != null) for (String k : sec.getKeys(false)) inner.put(k, sec.get(k));
             m.put(key, inner);
         }
-        for (String key : new String[]{"legitimacyEvents", "lostClaims", "cores", "missions", "monuments", "warsEnded", "warWatch", "claimantPool"})
+        for (String key : new String[]{"legitimacyEvents", "lostClaims", "cores", "missions", "monuments",
+                "warsEnded", "warWatch", "claimantPool", "casusBelli", "prospects", "rebatedClaims",
+                "warAssents", "archivedCharters"})
             m.put(key, y.getStringList(key));
         m.put("lastDailyDate", y.getString("lastDailyDate", ""));
         m.put("catchUpDone", y.getBoolean("catchUpDone", false));
+        m.put("standingsMigrated", y.getBoolean("standingsMigrated", false));
+        m.put("bountyFund", y.getDouble("bountyFund", 0));
         m.put("claimSeq", y.getInt("claimSeq", 0));
         m.put("proposalSeq", y.getInt("proposalSeq", 0));
         m.put("pretenderSeq", y.getInt("pretenderSeq", 0));
         m.put("coalitionSeq", y.getInt("coalitionSeq", 0));
+        m.put("charterSeq", y.getInt("charterSeq", 0));
+        m.put("discoverySeq", y.getInt("discoverySeq", 0));
+        m.put("saleOfferSeq", y.getInt("saleOfferSeq", 0));
         return CrownData.fromMap(m);
     }
 
@@ -51,6 +75,10 @@ public final class CrownStore {
     public void save(CrownData d) throws IOException {
         YamlConfiguration y = new YamlConfiguration();
         Map<String, Object> m = d.toMap();
+        // §C13: once the standings are sharded, crown.yml carries the
+        // LOCAL half only — the global keys are stripped here so no
+        // save path can ever resurrect them (or re-trigger migration).
+        if (d.standingsMigrated) for (String k : GLOBAL_KEYS) m.remove(k);
         for (Map.Entry<String, Object> e : m.entrySet()) y.set(e.getKey(), e.getValue());
         file.getParentFile().mkdirs();
         File tmp = new File(file.getParentFile(), file.getName() + ".tmp");
