@@ -1,0 +1,166 @@
+# ArgutusCrown 1.2.0 - the grand-strategy layer for ArgutusFactions.
+# Every number from SPEC.md (§C0-C11) lives here. §C0 LAW: everything must
+# happen TO the player or PAY the player - the Director carries all upkeep.
+timezone: "America/Detroit"
+daily-reset-time: "04:00"        # subjects/exhaustion/legitimacy/occupation processed here, Detroit time
+
+standings:
+  # §C13: GLOBAL per-faction standings (prestige, infamy, exhaustion,
+  # claim chips, leader history, the legitimacy event ledger) live in
+  # per-faction shards in this SHARED directory — one file per faction,
+  # revision-checked writes — so both servers read and merge the same
+  # standings. The path is relative to the server data root (the same
+  # resolution as Faith's registry.shared-dir): in the containers it
+  # resolves to /data/shared/crown-standings. Everything world-local
+  # (claims, occupations, charters, wars) stays in crown.yml.
+  shared-dir: "shared/crown-standings"
+
+subjects:
+  # Tribute is auto-transferred daily from the subject treasury to the overlord.
+  tribute-base-vassal: 25        # + tribute-per-claim per subject claim
+  tribute-base-tributary: 40
+  tribute-base-puppet: 15
+  tribute-per-claim: 2
+  integration-days: 30           # §C1: a loyal subject integrates over a long period
+  liberty:
+    demand-threshold: 60         # at/above: the subject issues demands (tribute stops being automatic goodwill)
+    rebellion-threshold: 85      # at/above: rebellion clock starts
+    rebellion-grace-days: 3      # overlord may release or re-assert before independence lands
+    reassert-cost: 200           # treasury cost to re-assert control during the grace window
+    weight-strength: 0.45
+    weight-legitimacy: 0.25      # inverse: a legitimate overlord holds subjects loosely
+    weight-burden: 0.20
+    weight-kinship: 0.10         # inverse: shared faith/government family binds
+  protection:
+    refusal-prestige-cost: 10    # §C1: refusing a subject's defensive call costs prestige...
+    refusal-legitimacy-delta: -8 # ...and a legitimacy ledger event
+
+claims:
+  expiry-days: 365               # §C2: claims expire unless renewed by presence
+  renounce-prestige: 2           # goodwill earned by renouncing a claim (a diplomatic chip, cashed)
+  presence-renew-chunks: 3       # holding any claim within this chunk distance renews the claim
+  historical-memory-days: 365    # a lost claim is remembered (and claimable) this long
+  fabrication:
+    days: 14                     # §C2: fabrication is a faction-level project, never the leader's hands
+    cost: 250                    # from the faction treasury
+    attribution-chance: 0.35     # on completion: chance the target learns who fabricated it
+    attribution-infamy: 10
+
+cores:
+  days: 90                       # §C2: long holding + demographic majority makes a core
+  share: 0.50                    # demographic (composition) share required
+
+exhaustion:
+  base-per-war-day: 1.2          # §C3: automatic accrual - no player management surface exists
+  occupied-home-per-claim: 0.6   # extra per occupied home claim per day
+  score-deficit-factor: 0.05     # extra per point of war-score deficit per day
+  blockade-per-day: 0.8          # Phase 10 (Blockades §B6): extra per day x blockadePressureOf(faction) 0..1, served by ArgutusBlockades; absent = 0
+  max: 100
+  recovery-per-day: 2.5          # in peace
+  band-high: 50
+  band-extreme: 80               # at/above: peace pressure is critical (politics may compel talks in Phase 9)
+  enemy-fog: 15                    # the enemy's number is shown as a band of +/- this (espionage narrows it later)
+
+legitimacy:
+  base: 50                       # §C4: derived ONLY from the event ledger - no API adds it any other way
+  half-life-days: 30             # event deltas decay with this half-life
+  victory-delta: 6               # war ended with the score in your favour
+  defeat-delta: -5
+  smooth-succession-delta: 4     # leader changed with no war/coup in flight
+  violent-succession-delta: -10  # leader changed mid-war
+  reign-week-delta: 1            # per full week of continuous reign, appended weekly
+  faith-sanction-delta: 3        # state faith at peace with the crown (Faith censure ~ 0)
+  faith-censure-delta: -6        # state faith censuring the crown (Faith hook)
+  # Phase 10 priced event classes for the public append API
+  # (recordLegitimacyEvent): sibling systems file the CLASS, Crown
+  # prices it here like every triumph-band event (§C4). DISCOVERY is
+  # priced by charters.legitimacy-discovery-event below.
+  event:
+    TRADITION_REPUDIATED: -6     # Factions R37: repudiating a founding tradition
+    REGALIA_ENTHRONED: 4         # Artifacts A5.1b closed set
+    REGALIA_CAPTURED: 5
+    REGALIA_RECOVERED: 3
+    RELIC_ENSHRINED: 3
+    REGALIA_DESTROYED: -6
+    SOVEREIGN_DEFAULT: -8        # Companies §18.8: a sovereign loan default
+  pretender-present-delta: -4    # per active pretender, appended weekly while one exists
+  pretenders:
+    emerge-threshold: 35         # legitimacy below this can breed a pretender
+    daily-chance: 0.05
+    strength-growth-per-day: 1.5 # while legitimacy stays below the threshold
+    strength-decay-per-day: 2.0  # while legitimacy is healthy (>= base)
+    defection-threshold: 80      # strength at which the claimant's pressure bleeds legitimacy weekly
+    defection-legitimacy-delta: -3
+    fund-step: 100               # foreign funding moves in steps of this size from the funder's treasury
+    fund-strength: 5             # claimant strength gained per funding step
+
+rewards:
+  coalition-resolution-prestige: 5   # per member faction when a coalition's work is done
+  release-prestige: 5                # goodwill for releasing a subject freely
+  independence-prestige: 10          # a subject that wins its independence is somebody now
+
+infamy:
+  claim-seizure: 6               # per claim taken from another faction (observed ownership change)
+  fabrication-attribution: 10
+  integration: 4                 # integrating a subject is noticed
+  decay-per-day: 0.5
+  coalition-threshold: 40        # §C5: at/above, neighbours are invited to a coalition
+  coalition-exit: 20             # coalition dissolves when infamy falls below this (or its war resolves)
+
+occupation:
+  base-settle-rate: 1.2          # §C8: % per day at zero foreignness - silent, never notified
+  garrison-base: 2.0             # soldiers per claim at 100% foreignness, 0% settled (Director posts them; shown as a bill)
+  tax-floor: 0.4                 # an unsettled claim yields at least this fraction (factor exposed via API)
+
+missions:
+  enabled: true                  # §C6: short, optional, reward-only trees
+
+unions:
+  formation-enabled: true        # §C11: the daily cycle forms unions from NPCs succession data (one person first in two lines)
+  generation-days: 30            # §C11: a union held this long (with legitimacy) unlocks the United Kingdom
+  legitimacy-floor: 60           # required in BOTH partners
+  strain-dissolution: 60         # strain at/above this, SUSTAINED, dissolves the union at the next succession re-test
+  strain-sustained-days: 3       # consecutive days at/above the line before dissolution can land
+  strain-contested: 40           # a parting at/above this strain is recorded as contested, not peaceful
+  strain-decay-per-day: 1        # time heals, slowly
+  strain-constitution-violation: 25  # per decree-class amendment imposed on the junior's constitution
+  strain-succession-retest: 10
+  war-assent-days: 7             # §C11: the sovereign's assent lets the junior wage a separate war this long
+
+charters:
+  # §C12.12 — ALL values DESIGN DEFAULTS (none Tyler-locked).
+  personal: { fee: 75, radius-chunks: 8, days: 14 }
+  standard: { fee: 400, radius-chunks: 20, days: 30 }
+  grand: { fee: 1500, radius-chunks: 40, days: 60 }
+  company-license: { max-active: 1 }
+  claim-discount-factor: 0.5
+  # Factions' tiered claim prices, CITED from Factions ClaimCost
+  # (25/40/50 at 0-9 / 10-19 / 20+ held; founding claim free) — used
+  # for the discount rebate and the first-refusal buyout/compensation.
+  claim-tier1: 25
+  claim-tier2: 40
+  claim-tier3: 50
+  refusal-window-days: 3
+  compensation-fraction: 0.5
+  renewal-factor: 0.75
+  grace-days: 3
+  minor-loot-window-days: 7
+  legitimacy-discovery-event: 2  # triumph band, per charter lineage
+  poll-seconds: 10
+  prospects:
+    # R14: build-time measurement (CharterMathTest.scanCostIsCheap,
+    # Phase 10 build VM, 1.5 shared CPUs): the bounded tally over a
+    # full-height chunk column (98,304 positions) averages 3.97 ms —
+    # and it executes OFF the main thread on a chunk snapshot, only
+    # for NEW chunks inside active charter regions, with per-type
+    # caps + early exit. Identical scan code on both variants.
+    # Verdict: cheap — prospects ship ON.
+    enabled: true
+  dimensions: { nether: true, end: true }   # R18: dimension charters are IN (the charter's world is its dimension)
+  fund:
+    discovery-bounty: 100        # first MAJOR discovery under a charter (fee-fed only; empty fund pays nothing — R17)
+    threat-bounty: 150           # pacifying a discovered hostile structure
+
+map:
+  refresh-minutes: 10            # BlueMap refresh cadence for the data layers (Faith, Claims & Cores exact-public; Est. Unrest, Est. Exhaustion estimated)
+  political-refresh-seconds: 60  # THE POLITICAL LAYER is live territory: claims are re-drawn this often, so the map follows claim/unclaim/transfer without a restart

@@ -1,0 +1,19 @@
+name: ArgutusCrown
+version: 1.2.11-hybrid1
+main: com.argutus.crown.ArgutusCrown
+api-version: '1.21'
+author: Gord (for Argutus Gaming)
+description: ArgutusCrown - the grand-strategy addon for ArgutusFactions. Subjects, claims and cores, war exhaustion, legitimacy and pretenders, coalitions, mission trees, map modes, silent occupation and personal unions. Optional addon - ArgutusFactions runs unchanged without it.
+softdepend: [ArgutusFactions, ArgutusCore, ArgutusNpcs, ArgutusFaith, ArgutusCompanies, ArgutusBlockades, ArgutusLetters, ArgutusArtifacts, ArgutusSchemes, Vault, BlueMap]
+commands:
+  crown:
+    description: ArgutusCrown hub - subjects, claims, legitimacy, war, missions, unions
+    usage: /crown [help|status|diplomacy|subjects|propose|proposals|accept|decline|release|integrate|reassert|claims|fabricate|renounce|chip|war|missions|occupation|coalition|unions|unite|fund|charters|admin]
+    permission: argutuscrown.use
+permissions:
+  argutuscrown.use:
+    description: Use /crown
+    default: true
+  argutuscrown.admin:
+    description: Admin commands (/crown admin ...)
+    default: op
