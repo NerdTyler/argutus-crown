@@ -107,4 +107,30 @@ class CharterCodecTest {
         assertNotNull(read);
         assertEquals(before, d.toMap().toString()); // nothing changed — no event exists to fire
     }
+
+    @Test
+    void bountyAccountingAndClaimantFundRoundTripOldSavesClean() {
+        // Tyler 2026-12-11 additive fields.
+        var oldCharter = com.argutus.crown.model.CharterRec.fromMap(java.util.Map.of("id", "CH-0"));
+        assertEquals(0, oldCharter.bountyFeesIn, 0.001);
+        assertEquals("", oldCharter.bountyFunderKey);
+        var c = new com.argutus.crown.model.CharterRec();
+        c.id = "CH-9"; c.bountyFeesIn = 400; c.bountyPaidOut = 100;
+        c.bountyFunderKey = "FACTION:123e4567-e89b-12d3-a456-426614174000";
+        var back = com.argutus.crown.model.CharterRec.fromMap(c.toMap());
+        assertEquals(400, back.bountyFeesIn, 0.001);
+        assertEquals(100, back.bountyPaidOut, 0.001);
+        assertEquals(c.bountyFunderKey, back.bountyFunderKey);
+        var pr = new com.argutus.crown.model.PretenderRec();
+        pr.id = "P-1"; pr.faction = java.util.UUID.randomUUID(); pr.claimantFund = 200;
+        assertEquals(200, com.argutus.crown.model.PretenderRec.fromMap(pr.toMap()).claimantFund, 0.001);
+        var d = new CrownData();
+        var q = new com.argutus.crown.model.PayoutRec();
+        q.id = "P1"; q.kind = "TREASURY"; q.targetKey = "x"; q.amount = 250; q.label = "fabrication refund";
+        d.pendingPayouts.add(q); d.payoutSeq = 1;
+        var dBack = CrownData.fromMap(d.toMap());
+        assertEquals(1, dBack.pendingPayouts.size());
+        assertEquals(250, dBack.pendingPayouts.get(0).amount, 0.001);
+        assertTrue(CrownData.fromMap(java.util.Map.of()).pendingPayouts.isEmpty());
+    }
 }

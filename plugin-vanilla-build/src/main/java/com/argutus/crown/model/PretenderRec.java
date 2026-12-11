@@ -16,7 +16,8 @@ public final class PretenderRec {
     public String claimantUuid = "";      // "" when the claimant is an off-map person
     public String kind = "FORMER_LEADER"; // FORMER_LEADER | SENIOR_OFFICER | EXILED_OFFICER
     public double strength;               // 0..100 pressure
-    public double fundingTotal;           // foreign money sunk into the claim
+    public double fundingTotal;           // foreign money routed to the claim (purse + fund)
+    public double claimantFund;           // court-in-exile fund: funding that could not land in the claimant's purse (additive, 1.2.12)
     public long emergedDay;
     public String status = "ACTIVE";      // ACTIVE | COLLAPSED (legitimacy recovered / claimant faded)
 
@@ -36,6 +37,7 @@ public final class PretenderRec {
         m.put("kind", kind);
         m.put("strength", strength);
         m.put("fundingTotal", fundingTotal);
+        m.put("claimantFund", claimantFund);
         m.put("emergedDay", emergedDay);
         m.put("status", status);
         return m;
@@ -51,6 +53,7 @@ public final class PretenderRec {
         r.kind = SubjectRec.str(m.get("kind"), "FORMER_LEADER");
         r.strength = SubjectRec.dbl(m.get("strength"), 0);
         r.fundingTotal = SubjectRec.dbl(m.get("fundingTotal"), 0);
+        r.claimantFund = SubjectRec.dbl(m.get("claimantFund"), 0); // absent in old saves
         r.emergedDay = SubjectRec.lng(m.get("emergedDay"), 0);
         r.status = SubjectRec.str(m.get("status"), "ACTIVE");
         return r;

@@ -26,6 +26,14 @@ public final class CharterRec {
     public String state = "ACTIVE";          // ACTIVE | EXPIRED | TRANSFERRED-OUT | VOIDED
     public String lineage = "";              // renewal lineage: legitimacy fires once per lineage (§C12.3/C12.8)
     public boolean legitimacyFired;
+    // No burned money (Tyler 2026-12-11), additive: this charter's
+    // Frontier Bounty Fund accounting — fees in, bounties/rebates out,
+    // and the funder rail the residual returns to on close. Old saves
+    // read 0/"" and return nothing (their fees are unattributable).
+    public double bountyFeesIn;
+    public double bountyPaidOut;
+    public String bountyFunderKey = "";   // "FACTION:<uuid>" | "PLAYER:<uuid>" | ""
+    public boolean bountyResidualReturned;
     public long seq;                         // issue order (attribution tie-break, §C12.6)
 
     public CharterRec() {}
@@ -51,6 +59,8 @@ public final class CharterRec {
         m.put("radius", radius); m.put("issuedDay", issuedDay); m.put("expiryDay", expiryDay);
         m.put("state", state); m.put("lineage", lineage);
         m.put("legitimacyFired", legitimacyFired); m.put("seq", seq);
+        m.put("bountyFeesIn", bountyFeesIn); m.put("bountyPaidOut", bountyPaidOut);
+        m.put("bountyFunderKey", bountyFunderKey); m.put("bountyResidualReturned", bountyResidualReturned);
         return m;
     }
 
@@ -73,6 +83,10 @@ public final class CharterRec {
         r.lineage = SubjectRec.str(m.get("lineage"), r.id);
         r.legitimacyFired = Boolean.TRUE.equals(m.get("legitimacyFired"));
         r.seq = SubjectRec.lng(m.get("seq"), 0);
+        r.bountyFeesIn = SubjectRec.dbl(m.get("bountyFeesIn"), 0);
+        r.bountyPaidOut = SubjectRec.dbl(m.get("bountyPaidOut"), 0);
+        r.bountyFunderKey = SubjectRec.str(m.get("bountyFunderKey"), "");
+        r.bountyResidualReturned = Boolean.TRUE.equals(m.get("bountyResidualReturned"));
         return r;
     }
 

@@ -5,7 +5,7 @@
     <modelVersion>4.0.0</modelVersion>
     <groupId>com.argutus</groupId>
     <artifactId>ArgutusCrown</artifactId>
-    <version>1.2.11</version>
+    <version>1.2.12</version>
     <packaging>jar</packaging>
     <name>ArgutusCrown</name>
     <description>Grand-strategy addon for Argutus Gaming - subjects, claims and cores, war exhaustion, legitimacy and pretenders, coalitions, mission trees, map modes, silent occupation, personal unions</description>

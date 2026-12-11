@@ -22,6 +22,7 @@ import com.argutus.crown.model.ClaimRec;
 import com.argutus.crown.model.CoalitionRec;
 import com.argutus.crown.model.FabricationRec;
 import com.argutus.crown.model.OccupationRec;
+import com.argutus.crown.model.PayoutRec;
 import com.argutus.crown.model.PretenderRec;
 import com.argutus.crown.model.ProposalRec;
 import com.argutus.crown.model.SubjectRec;
@@ -123,6 +124,76 @@ public final class CrownManager {
                 Math.max(1, cfgI("hooks.retry-max-attempts", 40)),
                 this::onHookLateConnect);
         hookDriver.start(100L);
+        retryPendingPayouts();
+    }
+
+    // ------------------------------------------------------------ no burned money (Tyler 2026-12-11)
+
+    /** Pay a player's purse through Vault; false when no economy or the deposit failed. */
+    public boolean payPlayerPurse(UUID player, double amount) {
+        if (player == null || amount <= 0) return amount <= 0;
+        try {
+            var reg = Bukkit.getServicesManager().getRegistration(net.milkbowl.vault.economy.Economy.class);
+            if (reg == null || reg.getProvider() == null) return false;
+            return reg.getProvider().depositPlayer(Bukkit.getOfflinePlayer(player), amount).transactionSuccess();
+        } catch (RuntimeException e) { return false; }
+    }
+
+    /** Queue a failed external credit for retry — never destroyed. Deduped on kind+target+amount+label. */
+    public void queuePendingPayout(String kind, String targetKey, double amount, String label) {
+        if (amount <= 0 || targetKey == null || targetKey.isBlank() || data == null) return;
+        for (PayoutRec q : data.pendingPayouts)
+            if ("PENDING".equals(q.state) && q.kind.equals(kind) && q.targetKey.equals(targetKey)
+                    && Math.abs(q.amount - amount) < 0.001 && q.label.equals(label)) return;
+        PayoutRec q = new PayoutRec();
+        q.id = "P" + (++data.payoutSeq);
+        q.kind = kind; q.targetKey = targetKey; q.amount = amount; q.label = label;
+        data.pendingPayouts.add(q);
+        save();
+        plugin.getLogger().warning("External payout FAILED and was queued for retry (pending payout " + q.id + "): "
+                + kind + " " + targetKey + " +" + (int) amount + " — " + label);
+    }
+
+    /** Retry every PENDING payout; successes marked PAID + persisted. Enable + daily cycle. */
+    public void retryPendingPayouts() {
+        if (data == null) return;
+        boolean changed = false;
+        for (PayoutRec q : data.pendingPayouts) {
+            if (!"PENDING".equals(q.state)) continue;
+            boolean paid = switch (q.kind) {
+                case "TREASURY" -> {
+                    try { yield factions.treasuryDeposit(UUID.fromString(q.targetKey), q.amount); }
+                    catch (IllegalArgumentException e) { yield false; }
+                }
+                case "PLAYER" -> {
+                    try { yield payPlayerPurse(UUID.fromString(q.targetKey), q.amount); }
+                    catch (IllegalArgumentException e) { yield false; }
+                }
+                default -> false;
+            };
+            if (paid) {
+                q.state = "PAID"; changed = true;
+                plugin.getLogger().info("Pending payout " + q.id + " landed on retry: " + q.kind + " "
+                        + q.targetKey + " +" + (int) q.amount + " — " + q.label);
+            }
+        }
+        if (changed) save();
+    }
+
+    /**
+     * Route a treasury charge to a named realm treasury (Tyler
+     * 2026-12-11): debit payer, credit recipient, debit == credit.
+     * A failed recipient credit refunds the payer; a failed refund
+     * queues. Returns false (act must abort) when the charge could
+     * not be routed — money never burns.
+     */
+    private boolean routeTreasuryCharge(UUID payer, UUID recipient, double cost, String label) {
+        if (cost <= 0) return true;
+        if (!factions.treasuryWithdraw(payer, cost)) return false;
+        if (factions.treasuryDeposit(recipient, cost)) return true;
+        if (!factions.treasuryDeposit(payer, cost))
+            queuePendingPayout("TREASURY", payer.toString(), cost, label + " (refund)");
+        return false;
     }
 
     /** §C11 R1 enforcement + §C12 R15 vetoes, install-order independent:
@@ -432,6 +503,7 @@ public final class CrownManager {
         processCoalitions(all, byId, now);     // formation + exit
         processClaims(all, byId, now);         // presence renewal, expiry, holy-site claims, fabrication completion
         charters.daily(now);                   // §C12: charter expiry, discovery-claim lapse, veto upkeep
+        retryPendingPayouts();                 // no burned money: queued credits retry daily
         for (var f : all) evaluateMissions(f, now);
         processUnions(all, byId, now);         // strain re-tests, dissolution
         // Infamy decay
@@ -861,6 +933,18 @@ public final class CrownManager {
                 else p.strength -= cfg("legitimacy.pretenders.strength-decay-per-day", 2.0);
                 if (p.strength <= 0) {
                     p.status = "COLLAPSED";
+                    // No burned money: the court-in-exile fund pays out
+                    // to the claimant's purse on collapse, or queues.
+                    if (p.claimantFund > 0) {
+                        double fund = p.claimantFund;
+                        UUID claimant = parseUuid(p.claimantUuid);
+                        if (claimant != null && payPlayerPurse(claimant, fund)) p.claimantFund = 0;
+                        else if (claimant != null) {
+                            queuePendingPayout("PLAYER", claimant.toString(), fund,
+                                    "pretender claimant fund for " + p.claimantName);
+                            p.claimantFund = 0;
+                        } // no claimant uuid: fund stays named on the record, never burned
+                    }
                     core.annals("PRETENDER", "The claim of " + p.claimantName + " against " + f.name() + " fades into tavern talk.");
                 }
                 continue;
@@ -1432,14 +1516,20 @@ public final class CrownManager {
         if (rec == null || !rec.overlord.equals(overlord)) return nameOf(subject) + " is not your subject.";
         if (!"REBELLING".equals(rec.status)) return nameOf(subject) + " is not rebelling.";
         double cost = reassertCost();
-        if (!factions.treasuryWithdraw(overlord, cost)) return "Your treasury cannot fund a re-assertion (" + (int) cost + " needed).";
+        // No burned money (Tyler 2026-12-11): the re-assertion cost is
+        // credited to the SUBJECT realm's treasury (the realm whose
+        // rising is put down is rebuilt with it) — debit == credit, a
+        // failed credit refunds the overlord and the act aborts.
+        if (!routeTreasuryCharge(overlord, subject, cost, "re-assertion over " + nameOf(subject)))
+            return "Your treasury cannot fund a re-assertion (" + (int) cost + " needed, paid to "
+                    + nameOf(subject) + "'s treasury).";
         rec.status = "ACTIVE";
         rec.rebellionStartDay = -1;
         rec.libertyDesire *= 0.5;
         core.annals("REBELLION", nameOf(overlord) + " re-asserts its rule over " + nameOf(subject) + ". The rising is put down — for now.");
         notifyLeader(subject, nameOf(overlord) + " re-asserts its rule. The rising is over — for now.");
         save();
-        return "Rule re-asserted over " + nameOf(subject) + ". Its liberty desire cools, but it remembers.";
+        return "Rule re-asserted over " + nameOf(subject) + " (" + (int) cost + " credited to its treasury). Its liberty desire cools, but it remembers.";
     }
 
     /** Leader-gated twin of {@link #reassert} (1.2.5 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */
@@ -1457,11 +1547,17 @@ public final class CrownManager {
         if (data.fabrications.stream().anyMatch(f -> f.faction.equals(actor) && f.claimKey.equals(claimKey)))
             return "A fabrication is already under way for that claim.";
         double cost = fabricationCost();
-        if (!factions.treasuryWithdraw(actor, cost)) return "Fabrication costs " + (int) cost + " from the faction treasury.";
+        // No burned money (Tyler 2026-12-11): the fabrication fee is
+        // credited to the TARGET realm's treasury (its deeds registry
+        // is where the forged claim is lodged) — debit == credit, a
+        // failed credit refunds the actor and the act aborts.
+        if (!routeTreasuryCharge(actor, targetFaction, cost, "fabricated claim on " + target.name()))
+            return "Fabrication costs " + (int) cost + " from the faction treasury (paid to "
+                    + target.name() + "'s treasury).";
         data.fabrications.add(new FabricationRec(actor, targetFaction, claimKey, today(),
                 today() + cfgI("claims.fabrication.days", 14)));
         save();
-        return "Your clerks begin forging the deeds. A claim on " + target.name() + " in "
+        return "Your clerks begin forging the deeds (" + (int) cost + " credited to " + target.name() + "'s treasury). A claim on " + target.name() + " in "
                 + cfgI("claims.fabrication.days", 14) + " days — if the ink holds.";
     }
 
@@ -1529,10 +1625,20 @@ public final class CrownManager {
         if (p.faction.equals(funder)) return "You do not fund claims against yourself.";
         double step = cfg("legitimacy.pretenders.fund-step", 100);
         if (!factions.treasuryWithdraw(funder, step)) return "Funding costs " + (int) step + " from your treasury per step.";
+        // No burned money (Tyler 2026-12-11): the step actually lands
+        // in the claimant's purse; when it cannot (no claimant uuid /
+        // no economy), it credits the claimant's court-in-exile FUND
+        // on the record — debit == credit either way, announced.
+        UUID claimant = parseUuid(p.claimantUuid);
+        boolean toPurse = claimant != null && payPlayerPurse(claimant, step);
+        if (!toPurse) p.claimantFund += step;
         p.fundingTotal += step;
         p.strength = Math.min(100, p.strength + cfg("legitimacy.pretenders.fund-strength", 5));
         save();
-        return "Coin reaches " + p.claimantName + "'s court-in-exile. Their claim against " + nameOf(p.faction) + " strengthens.";
+        return "Coin reaches " + p.claimantName + (toPurse
+                ? "'s purse (" + (int) step + ")."
+                : "'s court-in-exile fund (" + (int) step + "; fund now " + (int) p.claimantFund + ").")
+                + " Their claim against " + nameOf(p.faction) + " strengthens.";
     }
 
     /** Leader-gated twin of {@link #fundPretender} (1.2.2 parity fix) — see {@link #respondProposal(UUID, UUID, String, boolean)}. */

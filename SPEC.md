@@ -1719,3 +1719,29 @@ migration retries next boot).
   strip+marker idempotency). Full-suite runs on this VM show the
   pre-existing `CharterMathTest.scanCostIsCheap` wall-clock flake
   only; it passes on isolated re-run on both variants.
+
+## Route all sinks (1.2.12, 2026-12-11)
+
+Tyler: route every sink to its meant recipient; no burned money.
+- **Pretender funding (100/step)** lands in the claimant's purse
+  (Vault); when it cannot, it credits the claimant's court-in-exile
+  **claimant fund** on the pretender record (additive), paid out to
+  the purse (or queued) when the claim collapses. Announced either way.
+- **Re-assert (200)** is credited to the **subject realm's
+  treasury**; **fabricate claim (250)** to the **target realm's
+  treasury** (its deeds registry). Debit == credit; a failed credit
+  refunds the payer (failed refund queues a pending payout) and the
+  act aborts. GUI confirm + text arm name the recipient.
+- **United Kingdom / integration merge**: the junior's **fief funds
+  conserve to the senior realm under the same lords** and its
+  claim-lord map merges (senior wins overlap); the treasury move is
+  result-checked and logged severe if it does not land.
+- **Frontier Bounty Fund residual**: each charter records fees in,
+  bounties/rebates paid under it, and its funder rail (additive;
+  old-save charters carry none and return nothing). On close
+  (void, or expiry past grace) the unspent residual returns to the
+  funder — sale transfers the residual right to the buyer rail —
+  capped by the fund balance; a failed credit queues.
+- Failed external credits queue as **pending payouts**
+  (`CrownData.pendingPayouts`, additive, store-whitelisted),
+  retried on enable + daily cycle. No rate changed.

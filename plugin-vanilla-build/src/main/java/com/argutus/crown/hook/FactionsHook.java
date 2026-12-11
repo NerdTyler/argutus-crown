@@ -635,7 +635,38 @@ public final class FactionsHook implements RetryableHook {
             if (resolveTreasury(junior) && resolveTreasury(senior)) {
                 Object jt = fTreasury.invoke(junior), st = fTreasury.invoke(senior);
                 double bal = ((Number) tBalance.invoke(jt)).doubleValue();
-                if (bal > 0) { tWithdraw.invoke(jt, bal); tDeposit.invoke(st, bal); }
+                if (bal > 0) {
+                    Object withdrew = tWithdraw.invoke(jt, bal);
+                    Object deposited = Boolean.TRUE.equals(withdrew) ? tDeposit.invoke(st, bal) : Boolean.FALSE;
+                    if (!Boolean.TRUE.equals(deposited))
+                        logger.severe("United Kingdom merge: junior treasury " + bal
+                                + " did not land in the senior treasury — staff must restore it by hand.");
+                }
+            }
+            // No burned money (Tyler 2026-12-11): the junior's FIEF
+            // FUNDS conserve to the senior realm under the same lords
+            // (they vanished with the junior record before), and its
+            // claim-lord map merges with senior-wins on overlap.
+            try {
+                Object jFiefs = junior.getClass().getMethod("fiefFunds").invoke(junior);
+                java.lang.reflect.Method depositFief = senior.getClass().getMethod("depositFief", UUID.class, double.class);
+                if (jFiefs instanceof Map<?, ?> fiefs) {
+                    double moved = 0;
+                    for (var e : fiefs.entrySet())
+                        if (e.getKey() instanceof UUID lord && e.getValue() instanceof Number amt && amt.doubleValue() > 0) {
+                            depositFief.invoke(senior, lord, amt.doubleValue());
+                            moved += amt.doubleValue();
+                        }
+                    if (moved > 0) logger.info("United Kingdom merge: junior fief funds " + moved
+                            + " conserved to the senior realm under their lords.");
+                }
+                Object jLords = junior.getClass().getMethod("claimLords").invoke(junior);
+                Object sLords = senior.getClass().getMethod("claimLords").invoke(senior);
+                if (jLords instanceof Map<?, ?> jl && sLords instanceof Map sl)
+                    for (var e : jl.entrySet()) sl.putIfAbsent(e.getKey(), e.getValue());
+            } catch (ReflectiveOperationException e) {
+                logger.warning("United Kingdom merge: fief-fund conservation seam unavailable (" + e.getMessage()
+                        + ") — junior fief funds may not have moved; check by hand.");
             }
             Object all = allFactionsMethod.invoke(manager);
             if (all instanceof Map<?, ?> map) ((Map<UUID, Object>) map).remove(juniorId);

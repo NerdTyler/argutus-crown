@@ -496,7 +496,7 @@ public final class CrownHub implements Listener {
             // on this path while the pick spent it on one click.
             act(p, inv, 45, item(Material.INK_SAC, "§eFabricate a claim…",
                     "§7A faction project — your clerks, not your hands",
-                    "§7Costs §f" + (int) manager.fabricationCost() + " §7from the faction treasury",
+                    "§7Costs §f" + (int) manager.fabricationCost() + " §7from the faction treasury (paid to the target realm)",
                     "§eClick: choose a faction — a confirm follows"), "flow:FABRICATE");
             act(p, inv, 46, item(Material.EMERALD, "§eSpend a claim chip (" + d.claimChips.getOrDefault(f.id().toString(), 0) + ")",
                     "§7Press a claim on a faction's heartland"), "flow:CHIP");
@@ -548,7 +548,7 @@ public final class CrownHub implements Listener {
             // says a confirm follows; the click no longer spends.
             act(p, inv, slot++, item(Material.MAP, "§e" + key,
                     "§7Held by " + target.name(),
-                    "§7Fabricating costs §f" + (int) manager.fabricationCost() + " §7from your faction treasury",
+                    "§7Fabricating costs §f" + (int) manager.fabricationCost() + " §7from your faction treasury (paid to the target realm)",
                     "§eClick: a confirm follows"), "fab:" + key);
         }
         pager(p, inv, "CLAIMPICK", keys.size(), 42, 45, 46, 47);
@@ -761,7 +761,7 @@ public final class CrownHub implements Listener {
                     // printed where the click happens — it was stated
                     // nowhere in the panel, and repeat clicks kept
                     // spending it blind.
-                    "§7Click to fund one step — §f" + (int) manager.pretenderFundStep() + " §7from your treasury"), "fund:" + pr.id);
+                    "§7Click to fund one step — §f" + (int) manager.pretenderFundStep() + " §7from your treasury to the claimant's purse/fund"), "fund:" + pr.id);
         }
         pager(p, inv, "UNIONS_PRET", pretenders.size(), 16, 50, 51, 52);
         p.openInventory(inv);
@@ -1452,7 +1452,7 @@ public final class CrownHub implements Listener {
                 String claimKey = parts.length > 2 ? parts[1] + ":" + parts[2] : parts[1];
                 if (askConfirm(p, action, "nav:CLAIMS", "Fabricate a claim",
                         "§7Forge a claim on §f" + manager.nameOf(target) + " §7at §f" + claimKey + "§7.",
-                        "§7Cost: §f" + (int) manager.fabricationCost() + " §7from your faction treasury.",
+                        "§7Cost: §f" + (int) manager.fabricationCost() + " §7from your faction treasury, paid to the target realm's treasury.",
                         "§7Your clerks begin the forgery — the ink may be traced.")) return;
                 p.sendMessage("§e[Crown] " + manager.fabricate(p.getUniqueId(), f.id(), target, claimKey));
                 openClaims(p);
@@ -1517,7 +1517,7 @@ public final class CrownHub implements Listener {
                             // reassert() itself charges.
                             default -> new String[]{"§7Put the rising down — at a price",
                                     "§7in coin, legitimacy and blood.",
-                                    "§7Cost: §f" + (int) manager.reassertCost() + " §7from your treasury."};
+                                    "§7Cost: §f" + (int) manager.reassertCost() + " §7from your treasury, paid to the subject realm's treasury."};
                         };
                         if (askConfirm(p, action, "subject:" + subj, title, lines)) return;
                         String res = switch (parts[1]) {
