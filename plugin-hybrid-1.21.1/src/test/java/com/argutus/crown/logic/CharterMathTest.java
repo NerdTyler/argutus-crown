@@ -175,4 +175,14 @@ class CharterMathTest {
         System.out.println("R14 prospect scan: avg " + avgMs + " ms per full chunk column (tally loop)");
         assertTrue(avgMs < 5.0, "scan must stay cheap: " + avgMs + " ms");
     }
+
+    @Test
+    void bountyResidualReturnsUnspentFeesOnly() {
+        // Tyler 2026-12-11: residual = fees in - paid out, floored at
+        // 0, capped by what the fund actually holds.
+        assertEquals(300, CharterMath.bountyResidual(400, 100, 1000), 0.001);
+        assertEquals(0, CharterMath.bountyResidual(75, 100, 1000), 0.001);
+        assertEquals(50, CharterMath.bountyResidual(400, 100, 50), 0.001);
+        assertEquals(0, CharterMath.bountyResidual(0, 0, 1000), 0.001); // old-save charter
+    }
 }

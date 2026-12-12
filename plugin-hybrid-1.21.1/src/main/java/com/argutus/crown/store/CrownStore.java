@@ -41,7 +41,7 @@ public final class CrownStore {
         // a pre-migration crown.yml still carries them, and the shard
         // layer applies over them at enable — see CrownManager).
         for (String key : new String[]{"subjects", "claims", "occupations", "pretenders", "coalitions",
-                "unions", "proposals", "fabrications", "charters", "saleOffers", "discoveries"})
+                "unions", "proposals", "fabrications", "charters", "saleOffers", "discoveries", "pendingPayouts"})
             m.put(key, y.getMapList(key));
         for (String key : new String[]{"exhaustion", "infamy", "prestige", "claimChips",
                 "leaderHistory", "leaderSince", "lastOwner", "weeklyMarks", "warDeclarations"}) {
@@ -65,6 +65,7 @@ public final class CrownStore {
         m.put("charterSeq", y.getInt("charterSeq", 0));
         m.put("discoverySeq", y.getInt("discoverySeq", 0));
         m.put("saleOfferSeq", y.getInt("saleOfferSeq", 0));
+        m.put("payoutSeq", y.getInt("payoutSeq", 0)); // additive 1.2.12
         return CrownData.fromMap(m);
     }
 

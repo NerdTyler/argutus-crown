@@ -134,10 +134,14 @@ public final class CharterEngine {
     }
 
     private CharterRec create(String clazz, String kind, UUID holderPlayer, UUID holderFaction, String company,
-                              String world, int cx, int cz) {
+                              String world, int cx, int cz, String bountyFunderKey) {
         var spec = classSpec(clazz);
         CharterRec c = new CharterRec("CH-" + (++m.data().charterSeq), clazz, kind, holderPlayer, holderFaction,
                 company, world, cx, cz, spec.radiusChunks(), today(), today() + spec.days(), m.data().charterSeq);
+        // No burned money (Tyler 2026-12-11): the fee's funder rail is
+        // recorded so the unspent residual returns on close.
+        c.bountyFeesIn = spec.fee();
+        c.bountyFunderKey = bountyFunderKey == null ? "" : bountyFunderKey;
         m.data().charters.add(c);
         m.data().bountyFund += spec.fee(); // R17: fees feed the fund, and only fees ever do
         m.save();
@@ -154,7 +158,7 @@ public final class CharterEngine {
         var spec = classSpec("PERSONAL");
         if (!chargePlayer(p.getUniqueId(), spec.fee()))
             return "A personal charter costs " + (int) spec.fee() + " — your purse cannot cover it.";
-        CharterRec c = create("PERSONAL", "PLAYER", p.getUniqueId(), null, "", world, cx, cz);
+        CharterRec c = create("PERSONAL", "PLAYER", p.getUniqueId(), null, "", world, cx, cz, "PLAYER:" + p.getUniqueId());
         return "Charter " + c.id + " is yours: radius " + spec.radiusChunks() + " chunks around " + cx + "," + cz
                 + " in " + world + ", until day " + c.expiryDay + ". Walk it. The frontier pays the walking.";
     }
@@ -170,7 +174,7 @@ public final class CharterEngine {
         }
         if (!m.factions().treasuryWithdraw(f.id(), spec.fee()))
             return "A " + clazz.toLowerCase() + " charter costs " + (int) spec.fee() + " from the faction treasury.";
-        CharterRec c = create(clazz, "FACTION", null, f.id(), "", world, cx, cz);
+        CharterRec c = create(clazz, "FACTION", null, f.id(), "", world, cx, cz, "FACTION:" + f.id());
         return "Charter " + c.id + " issued to " + f.name() + ": radius " + spec.radiusChunks() + " chunks around "
                 + cx + "," + cz + " in " + world + ", until day " + c.expiryDay + ".";
     }
@@ -203,13 +207,13 @@ public final class CharterEngine {
                 return "That region touches " + m.nameOf(touchedFaction) + "'s claims — its leader must countersign a company license (§C12.2).";
             if (!m.factions().treasuryWithdraw(touchedFaction, spec.fee()))
                 return "The license fee (" + (int) spec.fee() + ") rides the home faction treasury, and it cannot cover it.";
-            CharterRec c = create("STANDARD", "COMPANY", p.getUniqueId(), touchedFaction, companyId, world, cx, cz);
+            CharterRec c = create("STANDARD", "COMPANY", p.getUniqueId(), touchedFaction, companyId, world, cx, cz, "FACTION:" + touchedFaction);
             return "Licensed charter " + c.id + " issued to company " + companyId + " (countersigned by "
                     + m.nameOf(touchedFaction) + "), until day " + c.expiryDay + ".";
         }
         if (!chargePlayer(p.getUniqueId(), spec.fee()))
             return "Crown licenses this frontier directly, but the fee (" + (int) spec.fee() + ") rides your purse and it cannot cover it.";
-        CharterRec c = create("STANDARD", "COMPANY", p.getUniqueId(), null, companyId, world, cx, cz);
+        CharterRec c = create("STANDARD", "COMPANY", p.getUniqueId(), null, companyId, world, cx, cz, "PLAYER:" + p.getUniqueId());
         return "Charter " + c.id + " licensed directly to company " + companyId + " — no lord on that frontier to ask — until day " + c.expiryDay + ".";
     }
 
@@ -246,6 +250,10 @@ public final class CharterEngine {
         c.state = "ACTIVE";
         c.expiryDay = today() + spec.days();
         m.data().bountyFund += fee;
+        c.bountyFeesIn += fee; // residual accounting (Tyler 2026-12-11)
+        if (c.bountyFunderKey == null || c.bountyFunderKey.isBlank())
+            c.bountyFunderKey = "PLAYER".equals(c.holderKind) ? "PLAYER:" + c.holderPlayer
+                    : c.holderFaction != null ? "FACTION:" + c.holderFaction : "PLAYER:" + p.getUniqueId();
         m.factions().setCharterActive(c.id, true);
         m.save();
         return "Charter " + c.id + " renewed — fresh term until day " + c.expiryDay + ". Its discoveries ride on; its triumph is not re-counted.";
@@ -488,6 +496,10 @@ public final class CharterEngine {
         // under the new holder (rights travel with the instrument).
         m.factions().setCharterActive(c.id, false);
         c.holderKind = kind; c.holderPlayer = player; c.holderFaction = faction; c.holderCompany = company;
+        // The buyer paid the seller for the instrument, residual
+        // included: the bounty residual now returns to the buyer rail.
+        c.bountyFunderKey = "PLAYER".equals(kind) && player != null ? "PLAYER:" + player
+                : faction != null ? "FACTION:" + faction : c.bountyFunderKey;
         m.factions().setCharterActive(c.id, true);
         for (DiscoveryRec d : m.data().discoveriesOf(c.id)) registerVeto(c, d);
     }
@@ -496,6 +508,7 @@ public final class CharterEngine {
         CharterRec c = m.data().charterById(charterId);
         if (c == null) return "No such charter.";
         c.state = "VOIDED";
+        returnBountyResidual(c); // no burned money: residual to the funder on close
         // 1.2.8: a voided charter's standing sale offer dies with it.
         SaleOfferRec open = m.data().openOfferFor(c.id);
         if (open != null) open.status = "VOID";
@@ -596,6 +609,7 @@ public final class CharterEngine {
                 double pay = CharterMath.bountyPayable(cfg("charters.fund.discovery-bounty", 100), m.data().bountyFund);
                 if (pay > 0 && payHolder(charter, pay)) {
                     m.data().bountyFund -= pay;
+                    charter.bountyPaidOut += pay;
                     m.core().annals("DISCOVERY", "The Frontier Bounty Fund pays " + (int) pay + " to "
                             + holderDisplay(charter) + " for the first major discovery under charter " + charter.id + ".");
                 }
@@ -759,6 +773,7 @@ public final class CharterEngine {
             double pay = CharterMath.bountyPayable(cfg("charters.fund.threat-bounty", 150), m.data().bountyFund);
             if (pay > 0 && payHolder(c, pay)) {
                 m.data().bountyFund -= pay;
+                c.bountyPaidOut += pay;
                 m.core().annals("DISCOVERY", "The frontier threat at " + d.typeId.replace('_', ' ') + " (" + d.id
                         + ") is pacified; the Fund pays " + (int) pay + " to " + holderDisplay(c) + ".");
             } else {
@@ -972,6 +987,7 @@ public final class CharterEngine {
             m.data().rebatedClaims.add(marker);
             if (pay > 0 && m.factions().treasuryDeposit(faction, pay)) {
                 m.data().bountyFund -= pay;
+                c.bountyPaidOut += pay;
                 m.notifyLeader(faction, "Charter discount: " + (int) pay + " rebated on your claim at " + claimKey
                         + " — the frontier subsidizes settling what you explored (charter " + c.id + ").");
             }
@@ -1036,6 +1052,46 @@ public final class CharterEngine {
         });
     }
 
+    /**
+     * No burned money (Tyler 2026-12-11): on charter close (void, or
+     * expiry past grace) the unspent bounty residual — fees in minus
+     * bounties/rebates paid under this charter, capped by the fund —
+     * returns to the funder rail recorded at issue/renewal/transfer.
+     * A failed credit queues a pending payout; the fund is debited
+     * exactly what the funder (or the queue) is credited. Old-save
+     * charters carry no accounting and return nothing.
+     */
+    public void returnBountyResidual(CharterRec c) {
+        if (c == null || c.bountyResidualReturned) return;
+        double residual = CharterMath.bountyResidual(c.bountyFeesIn, c.bountyPaidOut, m.data().bountyFund);
+        c.bountyResidualReturned = true;
+        if (residual <= 0) return;
+        String key = c.bountyFunderKey == null ? "" : c.bountyFunderKey;
+        boolean paid = false;
+        String kind = "", target = "";
+        try {
+            if (key.startsWith("FACTION:")) {
+                kind = "TREASURY"; target = key.substring(8);
+                paid = m.factions().treasuryDeposit(UUID.fromString(target), residual);
+            } else if (key.startsWith("PLAYER:")) {
+                kind = "PLAYER"; target = key.substring(7);
+                paid = payPlayer(UUID.fromString(target), residual);
+            }
+        } catch (IllegalArgumentException ignored) { paid = false; }
+        if (!paid && !kind.isEmpty())
+            m.queuePendingPayout(kind, target, residual, "bounty-fund residual of charter " + c.id);
+        if (paid || !kind.isEmpty()) {
+            m.data().bountyFund -= residual;
+            m.core().annals("CHARTER", "Charter " + c.id + " closes: its unspent bounty residual ("
+                    + (int) residual + ") returns to its funder" + (paid ? "." : " (queued)."));
+        } else {
+            // No funder rail on record: the residual stays in the fund
+            // (named, not burned) and the close is logged for staff.
+            m.plugin().getLogger().warning("Charter " + c.id + " bounty residual " + residual
+                    + " has no funder rail on record — left in the Frontier Bounty Fund.");
+        }
+    }
+
     // ---------------------------------------------------------- daily (§C12.8)
 
     public void daily(long now) {
@@ -1046,6 +1102,7 @@ public final class CharterEngine {
                 m.factions().setCharterActive(c.id, false);
             }
             if (("EXPIRED".equals(c.state)) && now > c.expiryDay + grace) {
+                returnBountyResidual(c); // close: residual to the funder
                 // Discovery claims lapse on the grace clock (§C12.8).
                 for (DiscoveryRec d : m.data().discoveriesOf(c.id)) {
                     if (!d.crownClaimCreated) continue;

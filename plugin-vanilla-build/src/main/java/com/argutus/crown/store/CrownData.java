@@ -7,6 +7,7 @@ import com.argutus.crown.model.CoalitionRec;
 import com.argutus.crown.model.DiscoveryRec;
 import com.argutus.crown.model.FabricationRec;
 import com.argutus.crown.model.OccupationRec;
+import com.argutus.crown.model.PayoutRec;
 import com.argutus.crown.model.PretenderRec;
 import com.argutus.crown.model.ProposalRec;
 import com.argutus.crown.model.SaleOfferRec;
@@ -58,6 +59,10 @@ public final class CrownData {
     public final Map<String, String> warDeclarations = new LinkedHashMap<>(); // pairKey -> "declarerUuid|factor|days|warStartDay"
     public double bountyFund;
     public int charterSeq, discoverySeq, saleOfferSeq;
+    // No burned money (Tyler 2026-12-11), additive: failed external
+    // credits queue here for retry instead of being destroyed.
+    public final List<PayoutRec> pendingPayouts = new ArrayList<>();
+    public int payoutSeq;
 
     public final Map<String, Double> exhaustion = new LinkedHashMap<>();  // factionId -> 0..100
     public final Map<String, Double> infamy = new LinkedHashMap<>();
@@ -306,6 +311,8 @@ public final class CrownData {
         m.put("rebatedClaims", new ArrayList<>(rebatedClaims));
         m.put("warDeclarations", new LinkedHashMap<>(warDeclarations));
         m.put("bountyFund", bountyFund);
+        List<Map<String, Object>> l12 = new ArrayList<>(); pendingPayouts.forEach(r -> l12.add(r.toMap())); m.put("pendingPayouts", l12);
+        m.put("payoutSeq", payoutSeq);
         m.put("charterSeq", charterSeq);
         m.put("discoverySeq", discoverySeq);
         m.put("lastDailyDate", lastDailyDate);
@@ -363,6 +370,8 @@ public final class CrownData {
         if (m.get("warDeclarations") instanceof Map<?, ?> map) for (var e : map.entrySet())
             d.warDeclarations.put(String.valueOf(e.getKey()), String.valueOf(e.getValue()));
         d.bountyFund = m.get("bountyFund") instanceof Number n ? n.doubleValue() : 0;
+        for (Map<String, Object> r : mapList(m.get("pendingPayouts"))) { PayoutRec x = PayoutRec.fromMap(r); if (x != null) d.pendingPayouts.add(x); }
+        d.payoutSeq = intOf(m.get("payoutSeq"));
         d.charterSeq = intOf(m.get("charterSeq"));
         d.discoverySeq = intOf(m.get("discoverySeq"));
         d.lastDailyDate = m.get("lastDailyDate") == null ? "" : String.valueOf(m.get("lastDailyDate"));

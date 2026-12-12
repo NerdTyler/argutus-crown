@@ -168,7 +168,7 @@ public final class CrownCommand implements CommandExecutor, TabCompleter {
                 // names its treasury cost — reassertCost(), the read
                 // reassert() charges — as the GUI confirm now does.
                 if (!confirmText(p, sub + ":" + target.id(), sub + " " + target.name()
-                        + (sub.equals("reassert") ? " (costs " + (int) manager.reassertCost() + " from your treasury)" : ""))) return true;
+                        + (sub.equals("reassert") ? " (costs " + (int) manager.reassertCost() + " from your treasury, paid to the subject realm's treasury)" : ""))) return true;
                 String result = switch (sub) {
                     case "release" -> manager.releaseSubject(f.id(), target.id());
                     case "integrate" -> manager.startIntegration(f.id(), target.id());

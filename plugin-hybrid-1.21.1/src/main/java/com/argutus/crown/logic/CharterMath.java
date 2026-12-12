@@ -166,6 +166,15 @@ public final class CharterMath {
 
     // ---------------------------------------------------------- money (§C12.2, §C12.4 — transfers only, never a faucet)
 
+    /** No burned money (Tyler 2026-12-11): a closing charter's bounty
+     *  residual — fees in minus bounties/rebates paid under it, never
+     *  below 0 and never more than the fund actually holds — returns
+     *  to its funder instead of stranding in the pooled fund. */
+    public static double bountyResidual(double feesIn, double paidOut, double fundBalance) {
+        double residual = Math.max(0, feesIn) - Math.max(0, paidOut);
+        return Math.max(0, Math.min(residual, Math.max(0, fundBalance)));
+    }
+
     /** The fund pays only what fees put in (R17): a bounty payable is min(nominal, fund balance), floored at 0. */
     public static double bountyPayable(double nominal, double fundBalance) {
         return Math.max(0, Math.min(Math.max(0, nominal), Math.max(0, fundBalance)));
